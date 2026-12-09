@@ -15,7 +15,7 @@ src/
     verifier.ts               External JWT verifier, verifier composition, RFC 9728 router (leaf)
     oauth.ts                  Embedded OAuth 2.1 authorization server Express router
     index.ts                  Auth subpath barrel
-  headless-auth.ts            Loopback OAuth 2.1 + DCR + PKCE minting & atomic Hermes file writer
+  headless-auth.ts            Loopback OAuth 2.1 + DCR + PKCE minting & atomic bundle writer
   widget.ts                   Stale entry-asset remap, dual CSP metadata, static widget router
   events.ts                   2026-07-28 MCP Events JSON-RPC interceptor & webhook verification echo
   http.ts                     Express 5 + stateless Streamable HTTP MCP server shell

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { dirname } from "node:path";
 import { isLoopbackHostname } from "./auth/oauth.js";
 
 export interface HeadlessOAuthTokens {
@@ -120,37 +120,6 @@ function loopbackRedirect(value: string): URL {
   }
 
   return parsed;
-}
-
-/**
- * Verifies that a Hermes `config.yaml` / `config.json` does not have a conflicting static header
- * or missing OAuth block for `serverName` before overwriting its token files.
- */
-export async function assertHermesOAuthConfigCompatible(
-  hermesHome: string,
-  serverName: string,
-): Promise<void> {
-  const configPath = join(hermesHome, "config.json");
-  let raw: string;
-  try {
-    raw = await readFile(configPath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-
-    throw error;
-  }
-
-  const config = asRecord(JSON.parse(raw));
-  const servers = asRecord(config?.mcp_servers);
-  const entry = asRecord(servers?.[serverName]);
-  if (!entry) return;
-
-  const headers = asRecord(entry.headers);
-  if (headers && Object.keys(headers).some((key) => key.toLowerCase() === "authorization")) {
-    throw new Error(
-      `Hermes config for "${serverName}" sets a static Authorization header; remove it before writing OAuth files`,
-    );
-  }
 }
 
 /**
@@ -282,108 +251,31 @@ export async function mintHeadlessOAuth(
   return { resource, metadata, client, tokens, minted_at: new Date().toISOString() };
 }
 
-async function stageSecretJson(path: string, value: unknown): Promise<string> {
+export async function writeOAuthBundle(path: string, bundle: HeadlessOAuthBundle): Promise<void> {
+  try {
+    const info = await lstat(path);
+    if (!info.isFile()) {
+      throw new Error(`Credential destination is not a regular file: ${path}`);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   let handle: Awaited<ReturnType<typeof open>> | undefined;
 
   try {
-    const payload = `${JSON.stringify(value, null, 2)}\n`;
+    const payload = `${JSON.stringify(bundle, null, 2)}\n`;
     handle = await open(temporary, "wx", 0o600);
     await handle.writeFile(payload, "utf8");
     await handle.sync();
     await handle.close();
-    return temporary;
+    handle = undefined;
+    await rename(temporary, path);
   } catch (error) {
     await handle?.close().catch(() => undefined);
     await rm(temporary, { force: true }).catch(() => undefined);
     throw error;
   }
-}
-
-async function atomicSecretSet(entries: Array<{ path: string; value: unknown }>): Promise<void> {
-  const existing = new Set<string>();
-  for (const entry of entries) {
-    try {
-      const info = await lstat(entry.path);
-      if (!info.isFile()) {
-        throw new Error(`Credential destination is not a regular file: ${entry.path}`);
-      }
-
-      existing.add(entry.path);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-  }
-
-  const staged: Array<{ path: string; temporary: string }> = [];
-  try {
-    for (const entry of entries) {
-      staged.push({ path: entry.path, temporary: await stageSecretJson(entry.path, entry.value) });
-    }
-  } catch (error) {
-    await Promise.allSettled(staged.map(({ temporary }) => rm(temporary, { force: true })));
-    throw error;
-  }
-
-  const backups: Array<{ path: string; backup: string }> = [];
-  const published: string[] = [];
-  try {
-    for (const { path } of staged) {
-      if (!existing.has(path)) continue;
-
-      const backup = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.bak`;
-      await rename(path, backup);
-      backups.push({ path, backup });
-    }
-
-    for (const { path, temporary } of staged) {
-      await rename(temporary, path);
-      published.push(path);
-    }
-  } catch (error) {
-    await Promise.allSettled(published.toReversed().map((path) => rm(path, { force: true })));
-    for (const { path, backup } of backups.toReversed()) {
-      await rename(backup, path).catch(() => undefined);
-    }
-
-    await Promise.allSettled(staged.map(({ temporary }) => rm(temporary, { force: true })));
-    throw error;
-  }
-
-  await Promise.all(backups.map(({ backup }) => rm(backup, { force: true })));
-}
-
-export async function writeOAuthBundle(path: string, bundle: HeadlessOAuthBundle): Promise<void> {
-  await atomicSecretSet([{ path, value: bundle }]);
-}
-
-export function safeServerName(serverName: string): string {
-  const normalized = serverName.replace(/[^\p{L}\p{N}_-]/gu, "_").replace(/^_+|_+$/g, "");
-
-  return Array.from(normalized).slice(0, 128).join("") || "default";
-}
-
-export async function writeHermesOAuthFiles(
-  hermesHome: string,
-  serverName: string,
-  bundle: HeadlessOAuthBundle,
-  nowMs = Date.now(),
-): Promise<string[]> {
-  const safe = safeServerName(serverName);
-  const tokenDir = join(hermesHome, "mcp-tokens");
-  const tokenPath = join(tokenDir, `${safe}.json`);
-  const clientPath = join(tokenDir, `${safe}.client.json`);
-  const metadataPath = join(tokenDir, `${safe}.meta.json`);
-
-  await atomicSecretSet([
-    {
-      path: tokenPath,
-      value: { ...bundle.tokens, expires_at: Math.floor(nowMs / 1000) + bundle.tokens.expires_in },
-    },
-    { path: clientPath, value: bundle.client },
-    { path: metadataPath, value: bundle.metadata },
-  ]);
-
-  return [tokenPath, clientPath, metadataPath];
 }

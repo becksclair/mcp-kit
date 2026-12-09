@@ -63,6 +63,7 @@ export class StaticKeyStore {
   }
 
   issueKey(options: {
+    id?: string;
     label: string;
     scopes?: string[];
     ttlSeconds?: number;
@@ -71,10 +72,20 @@ export class StaticKeyStore {
   }): IssuedStaticKey {
     const now = options.now ?? nowSeconds();
     const tokenPrefix = options.prefix ?? "mcpk";
+    const id = options.id === undefined ? randomUUID() : options.id;
+    if (!id.trim()) {
+      throw new RangeError("Static key id must be a non-empty string");
+    }
+
+    if (options.ttlSeconds !== undefined) {
+      if (!Number.isFinite(options.ttlSeconds) || options.ttlSeconds <= 0) {
+        throw new RangeError("Static key ttlSeconds must be a positive finite number");
+      }
+    }
+
     const secret = `${tokenPrefix}_${randomBytes(32).toString("base64url")}`;
-    const id = randomUUID();
     const scopes = options.scopes ?? [];
-    const expiresAt = options.ttlSeconds ? now + options.ttlSeconds : null;
+    const expiresAt = options.ttlSeconds !== undefined ? now + Math.ceil(options.ttlSeconds) : null;
     const displayPrefix = secret.slice(0, tokenPrefix.length + 9);
 
     this.db
