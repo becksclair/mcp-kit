@@ -1,19 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { McpServer } from "@modelcontextprotocol/server";
 import { generateKeyPair, SignJWT } from "jose";
 import { z } from "zod";
-import {
-  assertHermesOAuthConfigCompatible,
-  createMcpHttpApp,
-  mintHeadlessOAuth,
-  serveMcpApp,
-  writeHermesOAuthFiles,
-} from "./index.js";
+import { createMcpHttpApp, mintHeadlessOAuth, serveMcpApp, writeOAuthBundle } from "./index.js";
 
 function createEchoMcpServer(): McpServer {
   const server = new McpServer({ name: "echo-test", version: "0.1.0" });
@@ -70,6 +64,8 @@ describe("createMcpHttpApp + serveMcpApp", () => {
 
     const baseUrl = `http://127.0.0.1:${port}`;
     const logs: unknown[] = [];
+    let cleanupCalls = 0;
+    let closeCalls = 0;
     const runtime = createMcpHttpApp({
       serviceName: "Echo MCP",
       version: "1.2.3",
@@ -84,6 +80,12 @@ describe("createMcpHttpApp + serveMcpApp", () => {
       },
       staticKeys: join(dir, "keys.db"),
       onLog: (event) => logs.push(event),
+      onCleanup: () => {
+        cleanupCalls += 1;
+      },
+      onClose: () => {
+        closeCalls += 1;
+      },
     });
     const running = await serveMcpApp(runtime, {
       port,
@@ -115,32 +117,19 @@ describe("createMcpHttpApp + serveMcpApp", () => {
       const bundle = await mintHeadlessOAuth({
         baseUrl,
         ownerToken,
-        clientName: "Test Hermes",
+        clientName: "Test Headless Client",
       });
 
       assert.ok(bundle.tokens.access_token);
       assert.ok(bundle.tokens.refresh_token);
 
-      // Persist Hermes OAuth files and validate compatibility check.
-      const hermesHome = join(dir, "hermes");
-      const files = await writeHermesOAuthFiles(hermesHome, "echo-server", bundle);
+      // Persist OAuth bundle atomically and verify written contents.
+      const bundlePath = join(dir, "oauth-bundle.json");
+      await writeOAuthBundle(bundlePath, bundle);
 
-      assert.equal(files.length, 3);
       assert.equal(
-        JSON.parse(readFileSync(files[0]!, "utf8")).access_token,
+        JSON.parse(readFileSync(bundlePath, "utf8")).tokens.access_token,
         bundle.tokens.access_token,
-      );
-
-      writeFileSync(
-        join(hermesHome, "config.json"),
-        JSON.stringify({
-          mcp_servers: { "echo-server": { headers: { Authorization: "Bearer static" } } },
-        }),
-      );
-
-      await assert.rejects(
-        () => assertHermesOAuthConfigCompatible(hermesHome, "echo-server"),
-        /static Authorization header/,
       );
 
       // Call the MCP tool using the minted OAuth access token.
@@ -209,10 +198,14 @@ describe("createMcpHttpApp + serveMcpApp", () => {
 
       assert.deepEqual(health, { ok: true, service: "Echo MCP", version: "1.2.3" });
       assert.ok(logs.length > 0);
+      assert.equal(cleanupCalls, 1);
+      assert.equal(closeCalls, 0);
     } finally {
       await running.close();
       rmSync(dir, { recursive: true, force: true });
     }
+
+    assert.equal(closeCalls, 1);
   });
 
   it("runs as a pure stateless Resource Server with external-jwt verification", async () => {
@@ -280,5 +273,33 @@ describe("createMcpHttpApp + serveMcpApp", () => {
     } finally {
       await running.close();
     }
+  });
+
+  it("swallows async onCleanup rejections and preserves undefined rejections in onClose", async () => {
+    let rejectedCaught = false;
+    const runtime = createMcpHttpApp({
+      serviceName: "Lifecycle Test",
+      version: "0.1.0",
+      publicBaseUrl: "http://127.0.0.1",
+      createServer: createEchoMcpServer,
+      auth: { mode: "none" },
+      onCleanup: async () => {
+        throw new Error("transient cleanup failure");
+      },
+      onClose: () => Promise.reject(),
+    });
+
+    runtime.cleanup();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    try {
+      await runtime.close();
+    } catch (error) {
+      rejectedCaught = true;
+
+      assert.equal(error, undefined);
+    }
+
+    assert.equal(rejectedCaught, true);
   });
 });

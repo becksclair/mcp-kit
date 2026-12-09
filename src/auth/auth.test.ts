@@ -174,6 +174,21 @@ describe("StaticKeyStore and composeTokenVerifiers", () => {
       assert.deepEqual(auth.scopes, ["mail:read"]);
       assert.equal(store.revokeKey(issued.record.id), true);
 
+      const custom = store.issueKey({
+        id: "deploy-bot",
+        label: "deploy",
+        scopes: ["mail:write"],
+        ttlSeconds: 120,
+      });
+
+      assert.equal(custom.record.id, "deploy-bot");
+      assert.equal(custom.record.expiresAt, custom.record.createdAt + 120);
+
+      assert.throws(() => store.issueKey({ id: "   ", label: "bad" }), RangeError);
+      assert.throws(() => store.issueKey({ label: "zero-ttl", ttlSeconds: 0 }), RangeError);
+      assert.throws(() => store.issueKey({ label: "neg-ttl", ttlSeconds: -10 }), RangeError);
+      assert.throws(() => store.issueKey({ label: "nan-ttl", ttlSeconds: Number.NaN }), RangeError);
+
       await assert.rejects(() => verifier.verifyAccessToken(issued.key), OAuthError);
 
       let fallbackCalled = false;

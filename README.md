@@ -11,7 +11,7 @@ Every module is opt-in—import only what your server needs, with zero native SQ
 | `@heliasar/mcp-kit`                | Re-exports all runtime modules below                                                                                                                                                                                                                                |
 | `@heliasar/mcp-kit/http`           | Express 5 + stateless `NodeStreamableHTTPServerTransport`, host validation, security headers, concurrency cap, structured access logs, `/healthz`, `/logo.png`, `SIGINT`/`SIGTERM` drain                                                                            |
 | `@heliasar/mcp-kit/auth`           | Embedded single-owner OAuth 2.1 (`OAuthGrantsStore` on `node:sqlite`, SHA-256 secret hashing, RFC 9700 replay revocation, RFC 8414/9728/7591/9207), external-issuer JWT verification (`jose`), static API keys, and strict `InvalidToken`-only verifier composition |
-| `@heliasar/mcp-kit/headless-auth`  | Hardened loopback OAuth 2.1 + DCR + PKCE S256 minting and atomic `0o600` Hermes token file writers                                                                                                                                                                  |
+| `@heliasar/mcp-kit/headless-auth`  | Hardened loopback OAuth 2.1 + DCR + PKCE S256 minting and atomic `0o600` OAuth bundle writer                                                                                                                                                                        |
 | `@heliasar/mcp-kit/widget`         | Stale entry-asset remapping (`currentEntryAssetFor`), dual `ui` / `openai/widget*` CSP metadata, and cross-origin static asset serving                                                                                                                              |
 | `@heliasar/mcp-kit/events`         | `2026-07-28` MCP Events JSON-RPC handler (`server/discover`, `events/list`, `events/subscribe`, `events/unsubscribe`) and HMAC-SHA256 webhook verification echo                                                                                                     |
 | `@heliasar/mcp-kit/oxlint-spacing` | Shared Oxlint JS plugin for semantic spacing (`spacing/guard-gap`, `spacing/assertion-gap`, `spacing/jsx-region-spacing`)                                                                                                                                           |
@@ -25,15 +25,17 @@ bun install --frozen-lockfile
 bun run verify
 ```
 
-In a consuming repository:
+In a consuming repository (use HTTPS + a pinned tag or commit SHA so GitHub Actions runners can install without SSH keys):
 
 ```json
 {
   "dependencies": {
-    "@heliasar/mcp-kit": "github:becksclair/mcp-kit"
+    "@heliasar/mcp-kit": "git+https://github.com/becksclair/mcp-kit.git#v0.1.1"
   }
 }
 ```
+
+For **Bun** consumers installing from Git, add `"trustedDependencies": ["@heliasar/mcp-kit"]` to `package.json` (and keep `typescript`, `@types/node`, and `@types/express` in `devDependencies`) so Bun runs `@heliasar/mcp-kit`'s `prepare` build script cleanly.
 
 ## Quickstart
 

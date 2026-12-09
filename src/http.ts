@@ -104,6 +104,10 @@ export interface CreateMcpHttpAppOptions {
   interceptRpc?: (req: Request, res: Response) => Promise<boolean> | boolean;
   /** Optional health details merged into `/healthz`. */
   healthDetails?: () => Record<string, unknown>;
+  /** Optional app-owned cleanup callback invoked alongside store cleanup timers. */
+  onCleanup?: () => void | Promise<void>;
+  /** Optional app-owned shutdown callback invoked during `runtime.close()` / `serveMcpApp()` teardown. */
+  onClose?: () => void | Promise<void>;
 }
 
 export interface McpHttpRuntime {
@@ -167,8 +171,10 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
   const mcpPath = options.mcpPath ?? "/mcp";
   const mcpUrl = new URL(mcpPath, baseUrl);
   const resourceUrl = resourceUrlFromServerUrl(mcpUrl);
-  const cleanups: Array<() => void> = [];
+  const cleanups: Array<() => void | Promise<void>> = [];
   const closers: Array<() => void | Promise<void>> = [];
+  if (options.onCleanup) cleanups.push(options.onCleanup);
+  if (options.onClose) closers.push(options.onClose);
 
   const app = express();
   app.disable("x-powered-by");
@@ -237,7 +243,9 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
         : options.staticKeys;
     staticKeyStore = store;
     staticKeyVerifier = new StaticKeyVerifier(store, resourceUrl);
-    cleanups.push(() => store.cleanupExpired());
+    cleanups.push(() => {
+      store.cleanupExpired();
+    });
     if (typeof options.staticKeys === "string") closers.push(() => store.close());
   }
 
@@ -256,7 +264,9 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
     app.use(embedded.router);
     primaryVerifier = embedded.verifier;
     requiredScopes = reqScopes ?? [];
-    cleanups.push(() => embedded.store.cleanupExpired());
+    cleanups.push(() => {
+      embedded.store.cleanupExpired();
+    });
     closers.push(() => embedded.close());
   } else if (options.auth.mode === "external-jwt") {
     const {
@@ -425,16 +435,27 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
     cleanup() {
       for (const task of cleanups) {
         try {
-          task();
+          void Promise.resolve(task()).catch(() => {});
         } catch {
           // One store failing cleanup must not prevent the others from running.
         }
       }
     },
     async close() {
+      let failed = false;
+      let firstError: unknown;
       for (const closer of closers) {
-        await closer();
+        try {
+          await closer();
+        } catch (error) {
+          if (!failed) {
+            failed = true;
+            firstError = error;
+          }
+        }
       }
+
+      if (failed) throw firstError;
     },
   };
 }
@@ -490,7 +511,10 @@ export async function serveMcpApp(
 
   if (options.registerSignals !== false) {
     const onSignal = () => {
-      void close();
+      void close().catch((error) => {
+        process.exitCode = 1;
+        console.error(error);
+      });
     };
     process.once("SIGINT", onSignal);
     process.once("SIGTERM", onSignal);
