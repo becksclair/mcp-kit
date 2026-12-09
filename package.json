@@ -1,0 +1,74 @@
+{
+  "name": "@heliasar/mcp-kit",
+  "version": "0.1.0",
+  "description": "Composable TypeScript building blocks for remote and local MCP servers: OAuth 2.1, external JWT verification, static API keys, headless auth, stateless HTTP transport, widgets, events, and shared oxlint spacing rules.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/becksclair/mcp-kit.git"
+  },
+  "files": [
+    "dist",
+    "oxlint",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./http": {
+      "types": "./dist/http.d.ts",
+      "import": "./dist/http.js"
+    },
+    "./auth": {
+      "types": "./dist/auth/index.d.ts",
+      "import": "./dist/auth/index.js"
+    },
+    "./headless-auth": {
+      "types": "./dist/headless-auth.d.ts",
+      "import": "./dist/headless-auth.js"
+    },
+    "./widget": {
+      "types": "./dist/widget.d.ts",
+      "import": "./dist/widget.js"
+    },
+    "./events": {
+      "types": "./dist/events.d.ts",
+      "import": "./dist/events.js"
+    },
+    "./oxlint-spacing": "./oxlint/semantic-spacing.mjs"
+  },
+  "scripts": {
+    "prepare": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "fmt": "oxlint --fix && oxfmt --write",
+    "fmt:check": "oxfmt --check",
+    "test": "tsx --test --test-concurrency=6 'src/**/*.test.ts' 'oxlint/**/*.test.mjs'",
+    "verify": "bun run fmt:check && bun run lint && bun run typecheck && bun run build && bun run test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/express": "2.0.2",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.4.0",
+    "express": "5.3.0",
+    "jose": "6.2.17",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/node": "24.19.2",
+    "oxfmt": "^0.76.0",
+    "oxlint": "^1.91.0",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3"
+  },
+  "engines": {
+    "node": ">=24.15.0"
+  }
+}

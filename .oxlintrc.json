@@ -1,0 +1,51 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import"],
+  "jsPlugins": ["./oxlint/semantic-spacing.mjs"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "rules": {
+    "typescript/no-explicit-any": "warn",
+    "typescript/consistent-type-imports": "error",
+    "typescript/no-require-imports": "error",
+    "import/consistent-type-specifier-style": "error",
+    "import/first": "error",
+    "no-unused-vars": "error",
+    "no-shadow": "error",
+    "no-irregular-whitespace": ["error", { "skipStrings": false, "skipRegExps": false }],
+    "oxc/no-async-endpoint-handlers": "off",
+    "spacing/guard-gap": "error",
+    "spacing/assertion-gap": "error",
+    "spacing/jsx-region-spacing": "error"
+  },
+  "overrides": [
+    {
+      "files": ["src/auth/grants.ts", "src/auth/static-keys.ts", "src/auth/verifier.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["../http*", "../events*", "../widget*", "../headless-auth*"],
+                "message": "Auth leaf modules must not depend on HTTP, events, widget, or headless-auth layers."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["**/*.test.ts", "**/*.test.mjs"],
+      "rules": {
+        "typescript/no-explicit-any": "off"
+      }
+    }
+  ],
+  "env": {
+    "builtin": true
+  },
+  "ignorePatterns": ["dist/**", "node_modules/**"]
+}

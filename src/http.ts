@@ -1,0 +1,500 @@
+import { randomUUID } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
+import type { Server as HttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { performance } from "node:perf_hooks";
+import {
+  getOAuthProtectedResourceMetadataUrl,
+  hostHeaderValidation,
+  requireBearerAuth,
+} from "@modelcontextprotocol/express";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextprotocol/server";
+import type { AuthInfo, McpServer, OAuthTokenVerifier } from "@modelcontextprotocol/server";
+import express from "express";
+import type {
+  ErrorRequestHandler,
+  Express,
+  Request,
+  RequestHandler,
+  Response,
+  Router,
+} from "express";
+import {
+  composeTokenVerifiers,
+  createExternalJwtVerifier,
+  createProtectedResourceMetadataRouter,
+  createSingleOwnerOAuth,
+  StaticKeyStore,
+  StaticKeyVerifier,
+  strictBearerHeaderMiddleware,
+} from "./auth/index.js";
+import type { ExternalJwtVerifierOptions, SingleOwnerOAuthOptions } from "./auth/index.js";
+
+export type McpServerLike = Pick<McpServer, "connect" | "close">;
+
+export type McpAuthConfig =
+  | { mode: "none" }
+  | ({
+      mode: "embedded";
+      requiredScopes?: string[];
+    } & Omit<SingleOwnerOAuthOptions, "publicBaseUrl" | "resourceUrl" | "serviceName">)
+  | ({
+      mode: "external-jwt";
+      authorizationServers?: Array<string | URL>;
+      scopesSupported?: string[];
+      logoUri?: string | URL;
+    } & Omit<ExternalJwtVerifierOptions, "audience" | "resource">)
+  | {
+      mode: "custom";
+      verifier: OAuthTokenVerifier;
+      router?: Router;
+      requiredScopes?: string[];
+      authorizationServers?: Array<string | URL>;
+      scopesSupported?: string[];
+    };
+
+export interface RequestLogEvent {
+  event: "http_request";
+  requestId: string;
+  cfRay?: string;
+  method: string;
+  path: string;
+  status: number;
+  durationMs: number;
+}
+
+export interface CreateMcpHttpAppOptions {
+  /** Human-readable service name for health, metadata, and consent page. */
+  serviceName: string;
+  /** Semantic version advertised on `/healthz`. */
+  version: string;
+  /** Public base URL (e.g. `https://mail.example.com` or `http://127.0.0.1:8787`). */
+  publicBaseUrl: string | URL;
+  /** Path where MCP Streamable HTTP is mounted. Defaults to `"/mcp"`. */
+  mcpPath?: string;
+  /** Factory invoked per stateless `POST /mcp` request. */
+  createServer: (
+    auth: AuthInfo | undefined,
+    req: Request,
+  ) => McpServerLike | Promise<McpServerLike>;
+  /** Authentication strategy: embedded OAuth 2.1, external JWT, custom verifier, or none. */
+  auth: McpAuthConfig;
+  /** Optional SQLite path (or existing `StaticKeyStore`) for static API keys alongside OAuth/JWT. */
+  staticKeys?: string | StaticKeyStore;
+  /** Additional allowed `Host` header hostnames (public origin host and loopback are always allowed). */
+  allowedHosts?: string[];
+  /** Enable Express `trust proxy` (set `true` behind Cloudflare Tunnel / reverse proxies). */
+  trustProxy?: boolean;
+  /** Maximum JSON request body size on `/mcp`. Defaults to `"4mb"`. */
+  maxBodySize?: string;
+  /** Maximum concurrent in-flight HTTP requests before returning 503. Defaults to `64`. */
+  maxConcurrentRequests?: number;
+  /** Return pure JSON responses instead of SSE streams on `POST /mcp`. Defaults to `true`. */
+  enableJsonResponse?: boolean;
+  /** Optional PNG icon served at `/logo.png` and `/favicon.png`. */
+  logoPng?: Buffer;
+  /** Optional path redactor for access logs (e.g. masking one-time download tokens). */
+  redactPath?: (pathname: string) => string;
+  /** Structured access log sink. Defaults to a no-op so callers control logging. */
+  onLog?: (event: RequestLogEvent) => void;
+  /** Optional hook to mount extra routes before the 404/error handlers. */
+  configureApp?: (app: Express, context: { bearerAuth?: RequestHandler; resourceUrl: URL }) => void;
+  /** Optional JSON-RPC interceptor mounted before `NodeStreamableHTTPServerTransport` (e.g. MCP Events). */
+  interceptRpc?: (req: Request, res: Response) => Promise<boolean> | boolean;
+  /** Optional health details merged into `/healthz`. */
+  healthDetails?: () => Record<string, unknown>;
+}
+
+export interface McpHttpRuntime {
+  app: Express;
+  resourceUrl: URL;
+  staticKeyStore?: StaticKeyStore;
+  cleanup(): void;
+  close(): Promise<void>;
+}
+
+export interface ServeMcpAppOptions {
+  host?: string;
+  port: number;
+  cleanupIntervalMs?: number;
+  drainTimeoutMs?: number;
+  registerSignals?: boolean;
+}
+
+export interface RunningMcpServer {
+  url: string;
+  port: number;
+  server: HttpServer;
+  close(): Promise<void>;
+}
+
+const CF_RAY_RE = /^[a-f0-9]{16}-[A-Z]{3}$/;
+
+export function createSecurityHeadersMiddleware(isHttps: boolean): RequestHandler {
+  return (_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    if (isHttps) {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+
+    next();
+  };
+}
+
+const defaultErrorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+
+  const status =
+    typeof error?.status === "number" && error.status >= 400 && error.status < 500
+      ? error.status
+      : 500;
+  res.status(status).json({ error: status >= 500 ? "internal_error" : "bad_request" });
+};
+
+/**
+ * Builds a hardened Express 5 app hosting a stateless Streamable HTTP MCP endpoint with either
+ * embedded OAuth 2.1, external-issuer JWT verification, custom bearer verification, or open access.
+ */
+export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRuntime {
+  const baseUrl = new URL(options.publicBaseUrl);
+  const mcpPath = options.mcpPath ?? "/mcp";
+  const mcpUrl = new URL(mcpPath, baseUrl);
+  const resourceUrl = resourceUrlFromServerUrl(mcpUrl);
+  const cleanups: Array<() => void> = [];
+  const closers: Array<() => void | Promise<void>> = [];
+
+  const app = express();
+  app.disable("x-powered-by");
+  app.disable("etag");
+  if (options.trustProxy) app.set("trust proxy", 1);
+
+  const allowedHosts = [
+    ...new Set([
+      baseUrl.hostname.toLowerCase(),
+      "127.0.0.1",
+      "localhost",
+      "::1",
+      ...(options.allowedHosts ?? []).map((host) => host.toLowerCase()),
+    ]),
+  ];
+  app.use(hostHeaderValidation(allowedHosts));
+  app.use(createSecurityHeadersMiddleware(baseUrl.protocol === "https:"));
+
+  const maxConcurrent = options.maxConcurrentRequests ?? 64;
+  let pending = 0;
+
+  app.use((req, res, next) => {
+    const started = performance.now();
+    const requestId = randomUUID();
+    const rawPath = req.originalUrl.split("?", 1)[0] ?? req.path;
+    const safePath = options.redactPath ? options.redactPath(rawPath) : rawPath;
+    const ray = req.get("cf-ray");
+
+    res.setHeader("X-Request-ID", requestId);
+    res.locals.requestId = requestId;
+
+    if (options.onLog) {
+      const log = options.onLog;
+      res.once("finish", () => {
+        log({
+          event: "http_request",
+          requestId,
+          ...(ray && CF_RAY_RE.test(ray) ? { cfRay: ray } : {}),
+          method: req.method,
+          path: safePath,
+          status: res.statusCode,
+          durationMs: Math.round(performance.now() - started),
+        });
+      });
+    }
+
+    if (pending >= maxConcurrent) {
+      res.status(503).json({ error: "server_busy" });
+      return;
+    }
+
+    pending += 1;
+    res.once("close", () => {
+      pending = Math.max(0, pending - 1);
+    });
+    next();
+  });
+
+  // Set up authentication strategy.
+  let staticKeyStore: StaticKeyStore | undefined;
+  let staticKeyVerifier: StaticKeyVerifier | undefined;
+  if (options.staticKeys) {
+    const store =
+      typeof options.staticKeys === "string"
+        ? new StaticKeyStore(options.staticKeys)
+        : options.staticKeys;
+    staticKeyStore = store;
+    staticKeyVerifier = new StaticKeyVerifier(store, resourceUrl);
+    cleanups.push(() => store.cleanupExpired());
+    if (typeof options.staticKeys === "string") closers.push(() => store.close());
+  }
+
+  let primaryVerifier: OAuthTokenVerifier | undefined;
+  let requiredScopes: string[] = [];
+
+  if (options.auth.mode === "embedded") {
+    const { mode: _mode, requiredScopes: reqScopes, ...oauthOpts } = options.auth;
+    const embedded = createSingleOwnerOAuth({
+      ...oauthOpts,
+      publicBaseUrl: baseUrl,
+      resourceUrl,
+      serviceName: options.serviceName,
+      logoUri: oauthOpts.logoUri ?? (options.logoPng ? new URL("/logo.png", baseUrl) : undefined),
+    });
+    app.use(embedded.router);
+    primaryVerifier = embedded.verifier;
+    requiredScopes = reqScopes ?? [];
+    cleanups.push(() => embedded.store.cleanupExpired());
+    closers.push(() => embedded.close());
+  } else if (options.auth.mode === "external-jwt") {
+    const {
+      mode: _mode,
+      authorizationServers,
+      scopesSupported,
+      logoUri,
+      ...jwtOpts
+    } = options.auth;
+    app.use(
+      createProtectedResourceMetadataRouter({
+        resourceUrl,
+        authorizationServers: authorizationServers ?? [jwtOpts.issuer],
+        scopesSupported: scopesSupported ?? jwtOpts.requiredScopes,
+        resourceName: options.serviceName,
+        resourceDocumentation: baseUrl,
+        logoUri: logoUri ?? (options.logoPng ? new URL("/logo.png", baseUrl) : undefined),
+      }),
+    );
+    primaryVerifier = createExternalJwtVerifier({
+      ...jwtOpts,
+      audience: resourceUrl.href,
+      resource: resourceUrl,
+    });
+    requiredScopes = jwtOpts.requiredScopes ?? [];
+  } else if (options.auth.mode === "custom") {
+    if (options.auth.router) app.use(options.auth.router);
+    if (options.auth.authorizationServers) {
+      app.use(
+        createProtectedResourceMetadataRouter({
+          resourceUrl,
+          authorizationServers: options.auth.authorizationServers,
+          scopesSupported: options.auth.scopesSupported,
+          resourceName: options.serviceName,
+          resourceDocumentation: baseUrl,
+        }),
+      );
+    }
+
+    primaryVerifier = options.auth.verifier;
+    requiredScopes = options.auth.requiredScopes ?? [];
+  }
+
+  const combinedVerifier =
+    staticKeyVerifier && primaryVerifier
+      ? composeTokenVerifiers(staticKeyVerifier, primaryVerifier)
+      : (primaryVerifier ?? staticKeyVerifier);
+
+  const bearerAuth: RequestHandler | undefined = combinedVerifier
+    ? requireBearerAuth({
+        verifier: combinedVerifier,
+        requiredScopes,
+        expectedResource: resourceUrl,
+        resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resourceUrl),
+      })
+    : undefined;
+
+  app.get("/healthz", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      service: options.serviceName,
+      version: options.version,
+      ...(options.healthDetails ? options.healthDetails() : {}),
+    });
+  });
+
+  if (options.logoPng) {
+    const logo = options.logoPng;
+    app.get(["/logo.png", "/favicon.png"], (_req, res) => {
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.type("png").send(logo);
+    });
+  }
+
+  app.get(mcpPath, (_req, res) => {
+    res.setHeader("Allow", "POST");
+    res.status(405).json({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32000, message: "Method Not Allowed" },
+    });
+  });
+
+  app.delete(mcpPath, (_req, res) => {
+    res.setHeader("Allow", "POST");
+    res.status(405).json({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32000, message: "Stateless server has no sessions to delete" },
+    });
+  });
+
+  const mcpAuthChain: RequestHandler[] = bearerAuth
+    ? [strictBearerHeaderMiddleware, bearerAuth]
+    : [];
+  const jsonBody = express.json({
+    limit: options.maxBodySize ?? "4mb",
+    type: ["application/json", "application/*+json"],
+  });
+
+  app.post(
+    mcpPath,
+    ...mcpAuthChain,
+    jsonBody,
+    async (req: Request & { auth?: AuthInfo }, res: Response) => {
+      res.setHeader("Cache-Control", "no-store");
+      if (
+        bearerAuth &&
+        req.auth?.resource &&
+        !checkResourceAllowed({
+          requestedResource: req.auth.resource,
+          configuredResource: resourceUrl,
+        })
+      ) {
+        res.status(401).json({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32001, message: "Unauthorized resource" },
+        });
+        return;
+      }
+
+      if (options.interceptRpc && (await options.interceptRpc(req, res))) {
+        return;
+      }
+
+      const server = await options.createServer(req.auth, req);
+      const transport = new NodeStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: options.enableJsonResponse ?? true,
+      });
+
+      let closed = false;
+      const cleanupConnection = async () => {
+        if (closed) return;
+
+        closed = true;
+        await Promise.allSettled([transport.close(), server.close()]);
+      };
+
+      res.once("close", () => void cleanupConnection());
+
+      try {
+        await server.connect(transport);
+        await transport.handleRequest(req, res, req.body);
+      } finally {
+        await cleanupConnection();
+      }
+    },
+  );
+
+  if (options.configureApp) {
+    options.configureApp(app, { bearerAuth, resourceUrl });
+  }
+
+  app.use((_req, res) => {
+    res.status(404).json({ error: "not_found" });
+  });
+  app.use(defaultErrorHandler);
+
+  return {
+    app,
+    resourceUrl,
+    staticKeyStore,
+    cleanup() {
+      for (const task of cleanups) {
+        try {
+          task();
+        } catch {
+          // One store failing cleanup must not prevent the others from running.
+        }
+      }
+    },
+    async close() {
+      for (const closer of closers) {
+        await closer();
+      }
+    },
+  };
+}
+
+/**
+ * Binds `runtime.app` to a TCP listener, runs periodic cleanup timers, and wires `SIGINT`/`SIGTERM`
+ * graceful shutdown with bounded connection draining.
+ */
+export async function serveMcpApp(
+  runtime: McpHttpRuntime,
+  options: ServeMcpAppOptions,
+): Promise<RunningMcpServer> {
+  const host = options.host ?? "127.0.0.1";
+  const server = createHttpServer(runtime.app);
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+
+  const address = server.address() as AddressInfo;
+  const displayHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  const url = `http://${displayHost.includes(":") ? `[${displayHost}]` : displayHost}:${address.port}`;
+
+  runtime.cleanup();
+  const cleanupTimer =
+    options.cleanupIntervalMs !== 0
+      ? setInterval(() => runtime.cleanup(), options.cleanupIntervalMs ?? 15 * 60_000)
+      : undefined;
+  cleanupTimer?.unref();
+
+  let closing: Promise<void> | undefined;
+  const close = () => {
+    if (closing) return closing;
+
+    closing = (async () => {
+      if (cleanupTimer) clearInterval(cleanupTimer);
+
+      const drainMs = options.drainTimeoutMs ?? 2_000;
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      const forceTimer = setTimeout(() => server.closeAllConnections(), drainMs);
+      forceTimer.unref();
+      await closed;
+      clearTimeout(forceTimer);
+      await runtime.close();
+    })();
+
+    return closing;
+  };
+
+  if (options.registerSignals !== false) {
+    const onSignal = () => {
+      void close();
+    };
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
+  }
+
+  return { url, port: address.port, server, close };
+}
