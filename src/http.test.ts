@@ -44,6 +44,57 @@ async function callMcpTool(baseUrl: string, token: string, message: string): Pro
 }
 
 describe("createMcpHttpApp + serveMcpApp", () => {
+  it("registers only public clients through the embedded OAuth endpoint", async () => {
+    const runtime = createMcpHttpApp({
+      serviceName: "Registration Test",
+      version: "0.1.0",
+      publicBaseUrl: "http://127.0.0.1",
+      createServer: createEchoMcpServer,
+      auth: {
+        mode: "embedded",
+        dbPath: ":memory:",
+        ownerToken: "test-owner",
+        scopesSupported: ["echo:read"],
+        maxClients: 2,
+      },
+    });
+    const running = await serveMcpApp(runtime, {
+      port: 0,
+      registerSignals: false,
+      cleanupIntervalMs: 0,
+    });
+    const register = (metadata: Record<string, unknown>) =>
+      fetch(`${running.url}/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ redirect_uris: ["http://127.0.0.1/callback"], ...metadata }),
+      });
+
+    try {
+      for (const metadata of [
+        { token_endpoint_auth_method: "client_secret_post" },
+        { token_endpoint_auth_method: null },
+        { client_secret: "test-secret" },
+        { token_endpoint_auth_method: "none", client_secret: "" },
+      ]) {
+        const response = await register(metadata);
+
+        assert.equal(response.status, 400, JSON.stringify(metadata));
+        assert.equal((await response.json()).error, "invalid_client_metadata");
+      }
+
+      // Both slots must still be available after the rejected requests.
+      for (const metadata of [{}, { token_endpoint_auth_method: "none" }]) {
+        const response = await register(metadata);
+
+        assert.equal(response.status, 201);
+        assert.equal((await response.json()).token_endpoint_auth_method, "none");
+      }
+    } finally {
+      await running.close();
+    }
+  });
+
   it("runs full embedded OAuth (headless + browser consent), static keys, and stateless MCP calls", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mcp-kit-http-"));
     const ownerToken = "super-secret-owner-passphrase-1234";

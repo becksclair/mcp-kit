@@ -41,6 +41,8 @@ For **Bun** consumers installing from Git, add `"trustedDependencies": ["@helias
 
 ### 1. Embedded single-owner OAuth 2.1 + static keys
 
+Embedded OAuth supports only public clients using PKCE S256. At registration, omit `token_endpoint_auth_method` or set it to `"none"`, and omit `client_secret`. For confidential clients, use `sky-auth` with `mode: "external-jwt"`.
+
 ```ts
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHttpApp, serveMcpApp } from "@heliasar/mcp-kit/http";
