@@ -1,6 +1,6 @@
 {
   "name": "@heliasar/mcp-kit",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Composable TypeScript building blocks for remote and local MCP servers: OAuth 2.1, external JWT verification, static API keys, headless auth, stateless HTTP transport, widgets, events, and shared oxlint spacing rules.",
   "license": "MIT",
   "repository": {
