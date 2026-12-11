@@ -92,13 +92,13 @@ Swap `auth` to `mode: "external-jwt"` when delegating OAuth to a shared issuer:
 ```ts
 auth: {
   mode: "external-jwt",
-  issuer: "https://auth.example.com/",
+  issuer: "https://auth.example.com",
   jwksUri: "https://auth.example.com/.well-known/jwks.json",
   requiredScopes: ["example:read"],
 }
 ```
 
-The server automatically publishes RFC 9728 metadata pointing at your issuer and validates audience-bound JWTs without creating any local OAuth database.
+The server validates audience-bound JWTs and publishes the expected `iss` in RFC 9728 metadata by default. String issuers match exactly. `new URL("https://auth.example.com")` selects the bare origin shown above. If the issuer includes the root slash, pass `"https://auth.example.com/"` as a string. A URL with a path keeps its serialized path, including any trailing slash.
 
 ### 3. Shared Oxlint semantic-spacing plugin
 

@@ -30,6 +30,7 @@ import {
   strictBearerHeaderMiddleware,
 } from "./auth/index.js";
 import type { ExternalJwtVerifierOptions, SingleOwnerOAuthOptions } from "./auth/index.js";
+import { externalJwtIssuerIdentifier } from "./auth/verifier.js";
 
 export type McpServerLike = Pick<McpServer, "connect" | "close">;
 
@@ -41,6 +42,7 @@ export type McpAuthConfig =
     } & Omit<SingleOwnerOAuthOptions, "publicBaseUrl" | "resourceUrl" | "serviceName">)
   | ({
       mode: "external-jwt";
+      /** Overrides the issuer advertised in discovery. URL entries use their full `href`. */
       authorizationServers?: Array<string | URL>;
       scopesSupported?: string[];
       logoUri?: string | URL;
@@ -279,7 +281,7 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
     app.use(
       createProtectedResourceMetadataRouter({
         resourceUrl,
-        authorizationServers: authorizationServers ?? [jwtOpts.issuer],
+        authorizationServers: authorizationServers ?? [externalJwtIssuerIdentifier(jwtOpts.issuer)],
         scopesSupported: scopesSupported ?? jwtOpts.requiredScopes,
         resourceName: options.serviceName,
         resourceDocumentation: baseUrl,

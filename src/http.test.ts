@@ -174,6 +174,13 @@ describe("createMcpHttpApp + serveMcpApp", () => {
       assert.ok(bundle.tokens.access_token);
       assert.ok(bundle.tokens.refresh_token);
 
+      const protectedResource = await (
+        await fetch(`${baseUrl}/.well-known/oauth-protected-resource/mcp`)
+      ).json();
+
+      assert.equal(bundle.metadata.issuer, `${baseUrl}/`);
+      assert.deepEqual(protectedResource.authorization_servers, [bundle.metadata.issuer]);
+
       // Persist OAuth bundle atomically and verify written contents.
       const bundlePath = join(dir, "oauth-bundle.json");
       await writeOAuthBundle(bundlePath, bundle);
@@ -259,72 +266,63 @@ describe("createMcpHttpApp + serveMcpApp", () => {
     assert.equal(closeCalls, 1);
   });
 
-  it("runs as a pure stateless Resource Server with external-jwt verification", async () => {
-    const { publicKey, privateKey } = await generateKeyPair("ES256");
-    const issuer = "https://auth.heliasar.test/";
-
-    const probe = await serveMcpApp(
-      createMcpHttpApp({
-        serviceName: "probe",
-        version: "0.0.0",
-        publicBaseUrl: "http://127.0.0.1",
+  const origin = "https://auth.heliasar.com";
+  const tenant = `${origin}/tenant/`;
+  for (const [issuer, expectedIssuer, wrongIssuer] of [
+    [origin, origin, `${origin}/`],
+    [new URL(origin), origin, `${origin}/`],
+    [`${origin}/`, `${origin}/`, origin],
+    [new URL(tenant), tenant, `${origin}/tenant`],
+  ] as const) {
+    it(`matches and advertises the exact external issuer for ${typeof issuer} ${issuer}`, async () => {
+      const { publicKey, privateKey } = await generateKeyPair("EdDSA");
+      const runtime = createMcpHttpApp({
+        serviceName: "External JWT MCP",
+        version: "0.1.0",
+        publicBaseUrl: "https://mcp.example.test",
         createServer: createEchoMcpServer,
-        auth: { mode: "none" },
-      }),
-      { port: 0, registerSignals: false, cleanupIntervalMs: 0 },
-    );
-    const port = probe.port;
-    await probe.close();
+        auth: {
+          mode: "external-jwt",
+          issuer,
+          requiredScopes: ["echo:read"],
+          getKey: async () => publicKey,
+        },
+      });
+      const running = await serveMcpApp(runtime, {
+        port: 0,
+        registerSignals: false,
+        cleanupIntervalMs: 0,
+      });
 
-    const baseUrl = `http://127.0.0.1:${port}`;
-    const runtime = createMcpHttpApp({
-      serviceName: "External JWT MCP",
-      version: "0.1.0",
-      publicBaseUrl: baseUrl,
-      createServer: createEchoMcpServer,
-      auth: {
-        mode: "external-jwt",
-        issuer,
-        requiredScopes: ["echo:read"],
-        getKey: async () => publicKey,
-      },
+      const sign = (iss: string) =>
+        new SignJWT({ scope: "echo:read", azp: "external-client" })
+          .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt" })
+          .setIssuer(iss)
+          .setAudience(runtime.resourceUrl.href)
+          .setExpirationTime("5m")
+          .sign(privateKey);
+
+      try {
+        const prm = await (
+          await fetch(`${running.url}/.well-known/oauth-protected-resource/mcp`)
+        ).json();
+
+        assert.equal(prm.resource, "https://mcp.example.test/mcp");
+        assert.deepEqual(prm.authorization_servers, [expectedIssuer]);
+
+        const accepted = await callMcpTool(running.url, await sign(expectedIssuer), "hello jwt");
+
+        assert.equal(accepted.status, 200);
+        assert.equal((await accepted.json()).result.structuredContent.echoed, "hello jwt");
+
+        const rejected = await callMcpTool(running.url, await sign(wrongIssuer), "wrong issuer");
+
+        assert.equal(rejected.status, 401);
+      } finally {
+        await running.close();
+      }
     });
-    const running = await serveMcpApp(runtime, {
-      port,
-      registerSignals: false,
-      cleanupIntervalMs: 0,
-    });
-
-    try {
-      // RFC 9728 metadata points to the external authorization server.
-      const prm = (await (
-        await fetch(`${baseUrl}/.well-known/oauth-protected-resource/mcp`)
-      ).json()) as { resource: string; authorization_servers: string[] };
-
-      assert.equal(prm.resource, `${baseUrl}/mcp`);
-      assert.deepEqual(prm.authorization_servers, [issuer]);
-
-      // Valid audience-bound JWT calls MCP tool directly without any local OAuth database.
-      const token = await new SignJWT({ scope: "echo:read", azp: "external-client" })
-        .setProtectedHeader({ alg: "ES256" })
-        .setIssuer(issuer)
-        .setAudience(`${baseUrl}/mcp`)
-        .setSubject("bex")
-        .setIssuedAt()
-        .setExpirationTime("5m")
-        .sign(privateKey);
-
-      const res = await callMcpTool(baseUrl, token, "hello jwt");
-      const json = (await res.json()) as {
-        result: { structuredContent: { echoed: string } };
-      };
-
-      assert.equal(res.status, 200);
-      assert.equal(json.result.structuredContent.echoed, "hello jwt");
-    } finally {
-      await running.close();
-    }
-  });
+  }
 
   it("swallows async onCleanup rejections and preserves undefined rejections in onClose", async () => {
     let rejectedCaught = false;
