@@ -6,8 +6,8 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { JWTVerifyGetKey } from "jose";
 
 export interface ExternalJwtVerifierOptions {
-  /** Expected `iss` claim (trailing slash normalized to match exactly as provided). */
-  issuer: string;
+  /** Exact `iss` identifier. A bare-origin URL object uses its origin without the root slash. */
+  issuer: string | URL;
   /** Expected `aud` claim — typically the RFC 8707 MCP resource URL. */
   audience: string | string[];
   /** Remote JWKS URL. Omit only when supplying `getKey` directly (for tests or local keys). */
@@ -59,6 +59,12 @@ export function composeTokenVerifiers(
   };
 }
 
+export function externalJwtIssuerIdentifier(issuer: string | URL): string {
+  if (typeof issuer === "string") return issuer;
+
+  return issuer.href === `${issuer.origin}/` ? issuer.origin : issuer.href;
+}
+
 function parseScopes(payload: Record<string, unknown>): string[] {
   if (typeof payload.scope === "string") {
     return payload.scope.split(/\s+/).filter(Boolean);
@@ -84,6 +90,7 @@ export function createExternalJwtVerifier(options: ExternalJwtVerifierOptions): 
     throw new Error("createExternalJwtVerifier requires either `jwksUri` or `getKey`.");
   }
 
+  const issuer = externalJwtIssuerIdentifier(options.issuer);
   const algorithms = options.algorithms ?? ["RS256", "ES256", "EdDSA"];
   const requiredScopes = options.requiredScopes ?? [];
   const defaultAudience = Array.isArray(options.audience) ? options.audience[0] : options.audience;
@@ -96,7 +103,7 @@ export function createExternalJwtVerifier(options: ExternalJwtVerifierOptions): 
       let verified;
       try {
         verified = await jwtVerify(token, keyResolver, {
-          issuer: options.issuer,
+          issuer,
           audience: options.audience,
           algorithms,
           clockTolerance: options.clockToleranceSeconds ?? 30,
