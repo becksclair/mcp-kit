@@ -30,7 +30,7 @@ In a consuming repository (use HTTPS + a pinned tag or commit SHA so GitHub Acti
 ```json
 {
   "dependencies": {
-    "@heliasar/mcp-kit": "git+https://github.com/becksclair/mcp-kit.git#v0.1.1"
+    "@heliasar/mcp-kit": "git+https://github.com/becksclair/mcp-kit.git#v0.1.2"
   }
 }
 ```
