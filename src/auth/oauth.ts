@@ -367,6 +367,19 @@ export function createSingleOwnerOAuth(options: SingleOwnerOAuthOptions): Embedd
     });
     router.post("/register", corsOpen, maybeLimit(20), jsonParser, (req, res) => {
       const body = (req.body ?? {}) as Record<string, unknown>;
+      if (
+        (body.token_endpoint_auth_method !== undefined &&
+          body.token_endpoint_auth_method !== "none") ||
+        Object.hasOwn(body, "client_secret")
+      ) {
+        res.status(400).json({
+          error: "invalid_client_metadata",
+          error_description:
+            "Only public clients with token_endpoint_auth_method none and no client_secret are supported",
+        });
+        return;
+      }
+
       const redirectUris = Array.isArray(body.redirect_uris)
         ? body.redirect_uris.filter((entry): entry is string => typeof entry === "string")
         : [];
