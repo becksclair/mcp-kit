@@ -29,7 +29,18 @@
           {
             "patterns": [
               {
-                "group": ["../http*", "../events*", "../widget*", "../headless-auth*"],
+                "group": [
+                  "../http*",
+                  "../events*",
+                  "../widget*",
+                  "../headless-auth*",
+                  "../index*",
+                  "@heliasar/mcp-kit",
+                  "@heliasar/mcp-kit/http",
+                  "@heliasar/mcp-kit/events",
+                  "@heliasar/mcp-kit/widget",
+                  "@heliasar/mcp-kit/headless-auth"
+                ],
                 "message": "Auth leaf modules must not depend on HTTP, events, widget, or headless-auth layers."
               }
             ]
