@@ -111,18 +111,21 @@ export class StaticKeyStore {
   }
 
   verifyKey(secret: string, now = nowSeconds()): StaticKeyRecord | undefined {
+    const digest = sha256Hex(secret);
     const row = this.db
       .prepare(
         `SELECT id, label, prefix, scopes, created_at, expires_at, revoked_at, last_used_at
          FROM static_keys WHERE key_hash = ?`,
       )
-      .get(sha256Hex(secret)) as KeyRow | undefined;
+      .get(digest) as KeyRow | undefined;
     if (!row || row.revoked_at !== null) return undefined;
     if (row.expires_at !== null && row.expires_at <= now) return undefined;
 
-    this.db.prepare("UPDATE static_keys SET last_used_at = ? WHERE id = ?").run(now, row.id);
+    const { changes } = this.db
+      .prepare("UPDATE static_keys SET last_used_at = ? WHERE key_hash = ? AND revoked_at IS NULL")
+      .run(now, digest);
 
-    return this.toRecord({ ...row, last_used_at: now });
+    return changes ? this.toRecord({ ...row, last_used_at: now }) : undefined;
   }
 
   revokeKey(id: string, now = nowSeconds()): boolean {

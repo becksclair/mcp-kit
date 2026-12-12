@@ -161,6 +161,43 @@ describe("OAuthGrantsStore", () => {
 });
 
 describe("StaticKeyStore and composeTokenVerifiers", () => {
+  it("never records usage against a replacement that reused the key id", (t) => {
+    const { dir, path } = tempDb("keys.db");
+    const store = new StaticKeyStore(path);
+    const peer = new StaticKeyStore(path);
+
+    try {
+      const id = "build";
+      const issued = store.issueKey({ id, label: "original", now: 10, ttlSeconds: 2 });
+
+      // Schedule the other connection just before the usage write. Both execute real SQL.
+      const prepare = DatabaseSync.prototype.prepare;
+      t.mock.method(
+        DatabaseSync.prototype,
+        "prepare",
+        function (this: DatabaseSync, ...args: Parameters<typeof prepare>) {
+          if (/\bUPDATE\s+static_keys\b/i.test(args[0])) {
+            peer.cleanupExpired(12);
+            peer.issueKey({ id, label: "replacement", now: 12 });
+          }
+
+          return prepare.apply(this, args);
+        },
+      );
+
+      const verified = store.verifyKey(issued.key, 11);
+      const [replacement] = peer.listKeys();
+
+      assert.equal(replacement?.label, "replacement");
+      assert.equal(replacement.lastUsedAt, null);
+      assert.equal(verified, undefined);
+    } finally {
+      peer.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("verifies and revokes static keys and propagates non-InvalidToken errors without falling back", async () => {
     const store = new StaticKeyStore(":memory:");
     const resource = new URL("https://example.test/mcp");
