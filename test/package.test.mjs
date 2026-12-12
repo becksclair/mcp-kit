@@ -24,7 +24,11 @@ test("the toolkit uses built-in SQLite without a native driver or ORM", () => {
 });
 
 test("the package root re-exports each public subpath's values and types", async () => {
-  const entries = Object.entries(manifest.exports).filter(([, entry]) => entry.types);
+  const entries = Object.entries(manifest.exports).filter(([path]) => path !== "./oxlint-spacing");
+  for (const [path, entry] of entries) {
+    assert.ok(entry.types, `Missing types export for ${path}`);
+  }
+
   const program = ts.createProgram(
     entries.map(([, entry]) => entry.types),
     {
