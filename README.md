@@ -109,3 +109,66 @@ Avoid duplicating `lint/semantic-spacing.mjs` in each repo—reference the packa
   }
 }
 ```
+
+### 4. Serve a Vite widget from a connector
+
+A host rendering `ui://` HTML resolves `/assets/…` against its own origin. Give Vite the connector's absolute public URL **including the mount path** so both the module and stylesheet load from the connector.
+
+From the connector root, build the `@heliasar/mcp-ui-kit` button demo in a sibling checkout with Bun 1.4.5. React and Vite stay in that checkout.
+
+```bash
+(
+  set -e
+  git clone https://github.com/becksclair/mcp-ui-kit.git ../mcp-ui-kit
+  cd ../mcp-ui-kit
+  git checkout --detach 6bf7a5158dfc7c82de482947ce9038ba9b7b40e6
+  bun install --frozen-lockfile --ignore-scripts
+  bun run build --base http://127.0.0.1:8787/ui/
+)
+```
+
+In a connector with `@heliasar/mcp-kit` and `@modelcontextprotocol/server` v2 installed, save this as `widget.mjs` in the root and run `node widget.mjs`.
+
+```js
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { createMcpHttpApp, serveMcpApp } from "@heliasar/mcp-kit/http";
+import { buildWidgetMeta, serveWidgetAssets } from "@heliasar/mcp-kit/widget";
+import { McpServer } from "@modelcontextprotocol/server";
+
+const publicBaseUrl = "http://127.0.0.1:8787";
+const build = resolve("../mcp-ui-kit/tests/dist-ui");
+const assetDir = resolve(build, "assets");
+const text = readFileSync(resolve(build, "index.html"), "utf8");
+const uri = "ui://widget/button.html";
+const mimeType = "text/html;profile=mcp-app";
+const _meta = buildWidgetMeta({ publicBaseUrl });
+
+const runtime = createMcpHttpApp({
+  serviceName: "Button",
+  version: "0.1.0",
+  publicBaseUrl,
+  auth: { mode: "none" }, // Loopback demo only
+  configureApp(app) {
+    app.use("/ui/assets", serveWidgetAssets({ assetDir, entryAssets: readdirSync(assetDir) }));
+  },
+  createServer() {
+    const server = new McpServer({ name: "button", version: "0.1.0" });
+    server.registerResource("button", uri, { mimeType, _meta }, () => ({
+      contents: [{ uri, mimeType, text, _meta }],
+    }));
+    return server;
+  },
+});
+
+await serveMcpApp(runtime, { port: 8787 });
+```
+
+Read the resource from another terminal. Both asset URLs should start with `http://127.0.0.1:8787/ui/assets/`. The CSP metadata uses just the origin.
+
+```bash
+curl -sS http://127.0.0.1:8787/mcp -H 'Accept: application/json, text/event-stream' \
+  --json '{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://widget/button.html"}}'
+```
+
+In a rendering host, Tab to **Show more** and press Enter. It should become **Show less** and keep focus.
