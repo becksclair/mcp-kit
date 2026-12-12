@@ -50,7 +50,7 @@
     "fmt": "oxlint --fix && oxfmt --write",
     "fmt:check": "oxfmt --check",
     "test": "tsx --test --test-concurrency=6 'src/**/*.test.ts' 'oxlint/**/*.test.mjs'",
-    "verify": "bun run fmt:check && bun run lint && bun run typecheck && bun run build && bun run test"
+    "verify": "bun run fmt:check && bun run lint && bun run typecheck && bun run build && bun run test && node --test test/package.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/express": "2.0.2",

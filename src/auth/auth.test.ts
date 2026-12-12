@@ -23,13 +23,37 @@ function tempDb(filename: string): { dir: string; path: string } {
   return { dir, path: join(dir, filename) };
 }
 
+function assertStoredDigests(db: DatabaseSync, expected: Record<string, string>) {
+  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
+  const secrets = Object.values(expected);
+
+  for (const { name } of tables) {
+    const rows = db.prepare(`SELECT * FROM "${String(name).replaceAll('"', '""')}"`).all();
+    for (const row of rows) {
+      for (const value of Object.values(row)) {
+        const text = value instanceof Uint8Array ? Buffer.from(value).toString() : String(value);
+
+        assert.ok(!secrets.some((secret) => text.includes(secret)), `Raw secret in ${name}`);
+      }
+    }
+  }
+
+  for (const [query, secret] of Object.entries(expected)) {
+    const digest = createHash("sha256").update(secret).digest("hex");
+
+    assert.equal(db.prepare(query).get()?.digest, digest, query);
+  }
+}
+
 describe("OAuthGrantsStore", () => {
-  it("hashes all secrets at rest and revokes the entire grant chain on code or refresh replay", () => {
+  it("stores SHA-256 digests and revokes the grant chain on refresh replay", () => {
     const { dir, path } = tempDb("oauth.db");
     const resource = "https://example.test/mcp";
     const store = new OAuthGrantsStore({ dbPath: path, resource });
+    const db = new DatabaseSync(path, { readOnly: true });
 
     try {
+      const browserCookie = "browser-cookie-token-12345678901234567890";
       const verifier = "v".repeat(48);
       const challenge = createHash("sha256").update(verifier).digest("base64url");
       const flowId = store.startFlow(
@@ -41,17 +65,17 @@ describe("OAuthGrantsStore", () => {
           scope: "read write",
           resource,
         },
-        "browser-cookie-token-12345678901234567890",
+        browserCookie,
       );
 
       assert.ok(flowId);
 
-      const approved = store.approveFlow(
-        flowId,
-        "browser-cookie-token-12345678901234567890",
-        "owner",
-        "gen-1",
-      );
+      assertStoredDigests(db, {
+        "SELECT id_hash AS digest FROM flows": flowId,
+        "SELECT browser_hash AS digest FROM flows": browserCookie,
+      });
+
+      const approved = store.approveFlow(flowId, browserCookie, "owner", "gen-1");
 
       assert.ok(approved);
 
@@ -65,15 +89,11 @@ describe("OAuthGrantsStore", () => {
       assert.ok(issued);
       assert.ok(store.verifyAccessToken(issued.access_token));
 
-      // Verify raw code and raw tokens do not appear in SQLite rows.
-      const inspectDb = new DatabaseSync(path, { readOnly: true });
-      const rawGrants = JSON.stringify(inspectDb.prepare("SELECT * FROM grants").all());
-      const rawTokens = JSON.stringify(inspectDb.prepare("SELECT * FROM tokens").all());
-      inspectDb.close();
-
-      assert.equal(rawGrants.includes(approved.code), false);
-      assert.equal(rawTokens.includes(issued.access_token), false);
-      assert.equal(rawTokens.includes(issued.refresh_token), false);
+      assertStoredDigests(db, {
+        "SELECT code_hash AS digest FROM grants": approved.code,
+        "SELECT digest FROM tokens WHERE kind = 'access'": issued.access_token,
+        "SELECT digest FROM tokens WHERE kind = 'refresh'": issued.refresh_token,
+      });
 
       // Refresh rotation accepts Codex's extra `offline_access` scope.
       const rotated = store.refreshGrant(
@@ -87,12 +107,19 @@ describe("OAuthGrantsStore", () => {
       assert.equal(rotated.scope, "read");
       assert.ok(store.verifyAccessToken(rotated.access_token));
 
+      assertStoredDigests(db, {
+        "SELECT digest FROM tokens WHERE kind = 'access' ORDER BY rowid DESC": rotated.access_token,
+        "SELECT digest FROM tokens WHERE kind = 'refresh' ORDER BY rowid DESC":
+          rotated.refresh_token,
+      });
+
       // Replaying the old refresh token revokes the entire chain, including the newly rotated access token.
       const replay = store.refreshGrant(issued.refresh_token, "client-1", null, resource);
 
       assert.equal(replay, undefined);
       assert.equal(store.verifyAccessToken(rotated.access_token), undefined);
     } finally {
+      db.close();
       store.close();
       rmSync(dir, { recursive: true, force: true });
     }
@@ -161,6 +188,24 @@ describe("OAuthGrantsStore", () => {
 });
 
 describe("StaticKeyStore and composeTokenVerifiers", () => {
+  it("stores only a SHA-256 digest and display prefix for the issued secret", () => {
+    const { dir, path } = tempDb("keys.db");
+    const store = new StaticKeyStore(path);
+    const db = new DatabaseSync(path, { readOnly: true });
+
+    try {
+      const { key } = store.issueKey({ label: "deploy", prefix: "deploy" });
+
+      assertStoredDigests(db, { "SELECT key_hash AS digest FROM static_keys": key });
+
+      assert.equal(store.listKeys()[0]?.prefix, key.slice(0, "deploy_".length + 8));
+    } finally {
+      db.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("never records usage against a replacement that reused the key id", (t) => {
     const { dir, path } = tempDb("keys.db");
     const store = new StaticKeyStore(path);

@@ -20,11 +20,6 @@ Every module is opt-in—import only what your server needs, with zero native SQ
 
 Requires Node `>=24.15.0` (for `node:sqlite`) and Bun `>=1.2`.
 
-```bash
-bun install --frozen-lockfile
-bun run verify
-```
-
 In a consuming repository (use HTTPS + a pinned tag or commit SHA so GitHub Actions runners can install without SSH keys):
 
 ```json
@@ -114,8 +109,3 @@ Avoid duplicating `lint/semantic-spacing.mjs` in each repo—reference the packa
   }
 }
 ```
-
-## Development commands
-
-- `bun run fmt` — autofix spacing/lint rules and format with `oxfmt`
-- `bun run verify` — run formatting check, `oxlint`, `tsc --noEmit`, production build (`dist/`), and all tests

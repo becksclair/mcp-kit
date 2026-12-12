@@ -35,3 +35,6 @@ jobs:
         env:
           TMPDIR: /dev/shm
         run: bun run verify
+
+      - name: Check tracked files after install and verification
+        run: git diff --exit-code HEAD --
