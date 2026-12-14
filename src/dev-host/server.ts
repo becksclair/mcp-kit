@@ -1,4 +1,4 @@
-import { McpRequestError, McpSession } from "./client.js";
+import { McpRequestError, McpSession, McpTimeoutError } from "./client.js";
 import { createSigningKey } from "./keys.js";
 import { sandboxProxyHtml } from "./sandbox.js";
 
@@ -17,6 +17,11 @@ export interface DevHostOptions {
   scenarios?: Scenario[];
   /** Host page port on 127.0.0.1. Defaults to an ephemeral port. */
   port?: number;
+  /**
+   * Milliseconds to wait for each MCP request before reporting it as timed out. Defaults to
+   * 120000. A timed-out call is never retried, and the connector may still complete it.
+   */
+  requestTimeoutMs?: number;
 }
 
 export interface DevHost {
@@ -67,6 +72,10 @@ function validateOptions(options: DevHostOptions): void {
   if (!options.subject) throw new TypeError("startDevHost: subject is required");
   if (!Array.isArray(options.scopes) || options.scopes.some((scope) => !SCOPE_TOKEN.test(scope)))
     throw new TypeError("startDevHost: scopes must be OAuth scope tokens (no spaces or quotes)");
+
+  const timeout = options.requestTimeoutMs;
+  if (timeout !== undefined && !(Number.isInteger(timeout) && timeout > 0))
+    throw new TypeError("startDevHost: requestTimeoutMs must be a positive integer");
 
   const ids = new Set<string>();
   for (const scenario of options.scenarios ?? []) {
@@ -170,7 +179,11 @@ export async function startDevHost(options: DevHostOptions): Promise<DevHost> {
     const selection = granted.join(" ");
     let session = sessions.get(selection);
     if (!session) {
-      session = new McpSession(current.url, () => key.sign(current.audience, granted));
+      session = new McpSession(
+        current.url,
+        () => key.sign(current.audience, granted),
+        options.requestTimeoutMs,
+      );
       sessions.set(selection, session);
     }
 
@@ -279,7 +292,7 @@ export async function startDevHost(options: DevHostOptions): Promise<DevHost> {
             ? { message: error.message, status: error.status, code: error.code, data: error.data }
             : { message: error instanceof Error ? error.message : String(error) };
 
-        return json({ error: failure, auth }, 502);
+        return json({ error: failure, auth }, error instanceof McpTimeoutError ? 504 : 502);
       }
     }
 

@@ -13,7 +13,8 @@ interface Reply {
 }
 
 const CLIENT_PROTOCOL_VERSION = "2025-11-25";
-const REQUEST_TIMEOUT_MS = 30_000;
+/** Long enough for tools that wait on delivery, such as a send that blocks for 45 seconds. */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 
 /** A failed MCP request with the HTTP status or JSON-RPC error the server returned. */
 export class McpRequestError extends Error {
@@ -26,6 +27,9 @@ export class McpRequestError extends Error {
     super(message);
   }
 }
+
+/** A request the host stopped waiting for. The connector may still complete it. */
+export class McpTimeoutError extends McpRequestError {}
 
 async function readReply(response: Response, id: number): Promise<Reply> {
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
@@ -88,6 +92,7 @@ export class McpSession {
   constructor(
     private readonly endpoint: URL,
     private readonly sign: () => Promise<string>,
+    private readonly timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   ) {}
 
   private headers(token: string): Record<string, string> {
@@ -99,12 +104,25 @@ export class McpSession {
   }
 
   private async send(method: string, params?: Json): Promise<Json> {
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    try {
+      return await this.exchange(method, params, AbortSignal.any([this.abort.signal, timeout]));
+    } catch (error) {
+      if (!timeout.aborted || this.abort.signal.aborted) throw error;
+
+      throw new McpTimeoutError(
+        `${method} timed out after ${this.timeoutMs / 1000}s. The connector may still complete it; the host does not retry.`,
+      );
+    }
+  }
+
+  private async exchange(method: string, params: Json | undefined, signal: AbortSignal) {
     const id = params ? ++this.nextId : undefined;
     const token = await this.sign();
     const response = await fetch(this.endpoint, {
       method: "POST",
       redirect: "error",
-      signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+      signal,
       headers: {
         ...this.headers(token),
         "Content-Type": "application/json",

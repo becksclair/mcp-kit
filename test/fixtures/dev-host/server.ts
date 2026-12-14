@@ -163,6 +163,20 @@ const runtime = createMcpHttpApp({
         structuredContent: { count: 777, label: "plain", loud: false },
       }),
     );
+    // A long-running tool, like a send that waits for delivery: it counts each call it receives.
+    server.registerTool(
+      "slow",
+      {
+        description: "Waits ms milliseconds, then answers.",
+        inputSchema: z.object({ ms: z.number().int().min(0) }),
+      },
+      async ({ ms }) => {
+        record("slow");
+        await new Promise((resolve) => setTimeout(resolve, ms));
+
+        return { content: [{ type: "text", text: `waited ${ms}` }], structuredContent: { ms } };
+      },
+    );
     server.registerTool(
       "stats",
       { description: "Side-effect-free call counts.", inputSchema: z.object({}) },

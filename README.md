@@ -219,6 +219,7 @@ const host = await startDevHost({
     { id: "sample", label: "Sample", tool: "example", args: { query: "hello" } },
     { id: "empty", uri: "ui://example/widget.html", result: { structuredContent: { items: [] } } },
   ],
+  requestTimeoutMs: 120_000, // Optional; the default. Raise it for tools that wait longer
 });
 
 const child = Bun.spawn(connector, {
@@ -257,6 +258,8 @@ try {
 To try it from this repository, run `bun test/fixtures/dev-host/dev.ts`. It starts a synthetic connector built on `createMcpHttpApp` with `mode: "external-jwt"`.
 
 Each call is signed with `alg` `EdDSA` and the JWKS `kid`. It carries `iss` and `sub` from the options, `aud` set to the `connect()` URL, a 60-second `exp`, a fresh `jti`, and a space-separated `scope` built from the scopes checked in the page. Each scope selection gets its own MCP session. A refused call shows the HTTP status, the `WWW-Authenticate` error and the scope that was sent. The host binds only `127.0.0.1` and reads no environment variables. It accepts only `http` loopback connector URLs. It rejects requests with a foreign `Origin`, cross-site fetch metadata or an unexpected `Host` header, and tokens never reach the browser. If the connector restarts on a new port, call `host.connect(newUrl)` again; open pages remount without calling a tool.
+
+Each MCP request waits up to `requestTimeoutMs`, 120 seconds by default, so tools that block on delivery for 45 seconds or more complete normally. Set it above the longest wait any of your tools allows. The host never retries a request. A call that runs past the limit fails with HTTP 504 and a message that says it timed out, because the connector may still complete it; check the connector's state before you run it again, or a send can happen twice.
 
 Remounts and **Replay result** use the latest result the widget rendered: a successful call the widget makes to a tool that declares the same `ui://` resource replaces the scenario's result. Real hosts re-deliver the original tool output when they re-render a widget and expect widgets to persist their own state; the dev host replays the latest result so an edit keeps you on the state you were looking at. Re-select the scenario to run it again from the host.
 
