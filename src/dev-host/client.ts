@@ -80,9 +80,9 @@ async function httpError(method: string, response: Response): Promise<McpRequest
 /** One MCP session, bound to one endpoint and one scope selection. */
 export class McpSession {
   private nextId = 0;
-  private sessionId?: string;
-  private protocolVersion?: string;
-  private initialized?: Promise<void>;
+  private sessionId: string | undefined;
+  private protocolVersion: string | undefined;
+  private initialized: Promise<void> | undefined;
   private readonly abort = new AbortController();
 
   constructor(

@@ -1,6 +1,6 @@
-import { McpRequestError, McpSession } from "./client.ts";
-import { createSigningKey } from "./keys.ts";
-import { sandboxProxyHtml } from "./sandbox.ts";
+import { McpRequestError, McpSession } from "./client.js";
+import { createSigningKey } from "./keys.js";
+import { sandboxProxyHtml } from "./sandbox.js";
 
 /** A saved tool call, or a canned result rendered with a resource and no tool call. */
 export type Scenario =

@@ -1,3 +1,5 @@
+// The functions below run in the browser, serialized into the sandbox page.
+/// <reference lib="dom" />
 // Adapted from DevSpace's MIT widget host (see LICENSE.devspace in this directory).
 //
 // The sandbox proxy page of the MCP Apps double-iframe architecture. The host page frames this

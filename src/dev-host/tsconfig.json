@@ -2,9 +2,10 @@
   "extends": "../../tsconfig.json",
   "compilerOptions": {
     "rootDir": ".",
+    "lib": ["es2024"],
     "types": ["bun"],
     "noEmit": true,
-    "allowImportingTsExtensions": true
+    "exactOptionalPropertyTypes": true
   },
   "include": ["*.ts"],
   "exclude": []
