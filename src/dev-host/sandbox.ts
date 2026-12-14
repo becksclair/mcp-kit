@@ -162,40 +162,28 @@ function sandboxProxyMain(
   const inlineScript = (source: string) =>
     `<script>${source.replace(/<\/script/gi, "<\\/script")}</script>`;
 
-  function render(params: {
-    html?: unknown;
-    csp?: DeclaredCsp;
-    permissions?: Record<string, unknown>;
-  }) {
+  function render(params: { html?: unknown; csp?: DeclaredCsp }) {
     const policy = buildCsp(params.csp);
     const shim = openaiGlobals
-      ? inlineScript(`(${config.openaiShim})(${JSON.stringify(openaiGlobals)});`)
+      ? inlineScript(
+          // `<` is escaped so tool data cannot open a comment or close the script early.
+          `(${config.openaiShim})(${JSON.stringify(openaiGlobals).replace(/</g, "\\u003c")});`,
+        )
       : "";
     const head =
       inlineScript(`(${config.reporter})();`) +
       shim +
       `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}">`;
     let html = String(params.html ?? "");
-    const headTag = /<head[^>]*>/i.exec(html);
-    html = headTag ? html.replace(headTag[0], headTag[0] + head) : head + html;
+    // Splice by index: tool data in `head` may contain `$` replacement patterns.
+    const anchor = /<head(?=[\s>])[^>]*>/i.exec(html) ?? /^\s*<!doctype[^>]*>/i.exec(html);
+    const at = anchor ? anchor.index + anchor[0].length : 0;
+    html = html.slice(0, at) + head + html.slice(at);
 
     inner?.remove();
     inner = document.createElement("iframe");
     inner.setAttribute("sandbox", config.innerSandbox);
     inner.setAttribute("title", "Widget");
-    const allow = Object.entries(params.permissions ?? {})
-      .filter(([, value]) => value)
-      .map(
-        ([name]) =>
-          ({
-            clipboardWrite: "clipboard-write",
-            geolocation: "geolocation",
-            camera: "camera",
-            microphone: "microphone",
-          })[name],
-      )
-      .filter(Boolean);
-    if (allow.length) inner.setAttribute("allow", allow.join("; "));
     inner.srcdoc = html;
     document.body.appendChild(inner);
     toHost({ __devHostSandbox: { kind: "csp-applied", policy, openai: Boolean(openaiGlobals) } });

@@ -154,6 +154,7 @@ let mounted: Mounted | undefined;
 let routed = false;
 let runId = 0;
 let failures = 0;
+let lastFailure = "";
 let cspViolations = 0;
 let logCount = 0;
 let widgetState: unknown = null;
@@ -173,7 +174,8 @@ class RpcError extends Error {
 // ---- page state ----
 
 function setState(next: "loading" | "ready" | "error", message?: string): void {
-  if (next === "ready" && failures > 0) return;
+  // A widget failure outlives later runs until the next mount resets it.
+  if (next === "ready" && failures > 0) return setState("error", lastFailure);
 
   document.documentElement.dataset.harnessState = next;
   ui.status.textContent = next;
@@ -183,6 +185,7 @@ function setState(next: "loading" | "ready" | "error", message?: string): void {
 
 function resetFailures(): void {
   failures = 0;
+  lastFailure = "";
   cspViolations = 0;
   document.documentElement.dataset.harnessFailures = "0";
   document.documentElement.dataset.harnessCspViolations = "0";
@@ -194,7 +197,8 @@ function recordFailure(message: string): void {
   failures += 1;
   document.documentElement.dataset.harnessFailures = String(failures);
   log("host", "!", `widget failure: ${message}`);
-  setState("error", failures === 1 ? message : `${message} (and ${failures - 1} earlier)`);
+  lastFailure = failures === 1 ? message : `${message} (and ${failures - 1} earlier)`;
+  setState("error", lastFailure);
 }
 
 function updateUrl(): void {
@@ -563,6 +567,8 @@ function handleSandbox(data: Json, signals: { loaded: () => void }): void {
 }
 
 async function mount(current: Display, run: number): Promise<void> {
+  if (run !== runId) return;
+
   await unmount("replaced", false);
   resetFailures();
 
@@ -1135,7 +1141,11 @@ async function route(): Promise<void> {
   await guarded(async () => {
     await loadTools();
   });
-  if (document.documentElement.dataset.harnessState === "error") return;
+  if (document.documentElement.dataset.harnessState === "error") {
+    routed = false;
+
+    return;
+  }
 
   if (view.scenario) {
     const scenario = host!.scenarios.find((candidate) => candidate.id === view.scenario);
@@ -1250,6 +1260,16 @@ function listen(): void {
       void remount("reload requested");
     }
   };
+  // A connect() broadcast can land before the stream opens; resync from the state endpoint.
+  events.addEventListener("open", async () => {
+    const state = (await (await fetch("/api/state")).json()) as HostState;
+    if (!state.connected || routed) return;
+
+    host!.connected = true;
+    host!.mcpUrl = state.mcpUrl;
+    setConnected(state.mcpUrl);
+    void route();
+  });
 }
 
 async function main(): Promise<void> {

@@ -185,12 +185,23 @@ It is Bun-only development tooling, shipped as TypeScript source. It works from 
   "devDependencies": {
     "@heliasar/mcp-kit": "github:becksclair/mcp-kit#<full-commit-sha>",
     "@modelcontextprotocol/ext-apps": "2.0.4",
-    "@modelcontextprotocol/client": "2.4.0"
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/bun": "1.4.5"
   }
 }
 ```
 
-Consumers that install only the kit for production get neither peer.
+Consumers that install only the kit for production get neither peer. If a peer is missing, `startDevHost` rejects with "dev host page failed to build" and names the unresolved import.
+
+Your `tsc` type-checks the dev host source with your own settings, so include Bun's types next to Node's. The source passes `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`, with `bundler` or `nodenext` resolution:
+
+```json
+{
+  "compilerOptions": {
+    "types": ["node", "bun"]
+  }
+}
+```
 
 Start the host before the connector. Hand the connector `host.jwksUrl`, then point the host at the MCP URL the connector prints. Save this as `dev-host.ts`, replace the `connector` command, and run `bun dev-host.ts`:
 

@@ -48,6 +48,7 @@ function buildPage(): Promise<string> {
       entrypoints: [Bun.fileURLToPath(new URL("host.ts", PAGE_DIR))],
       target: "browser",
       minify: true,
+      throw: false,
     });
     const output = result.outputs[0];
     if (!result.success || !output) {
@@ -149,7 +150,8 @@ export async function startDevHost(options: DevHostOptions): Promise<DevHost> {
 
   let target: { url: URL; audience: string } | undefined;
   let sessions = new Map<string, McpSession>();
-  let revision = 0;
+  // The URL pages see once connect() has verified it; `target` is where calls go.
+  let announced: string | undefined;
   const streams = new Set<ReadableStreamDefaultController<string>>();
 
   const broadcast = (event: Json) => {
@@ -211,14 +213,13 @@ export async function startDevHost(options: DevHostOptions): Promise<DevHost> {
 
     if (req.method === "GET" && url.pathname === "/api/state") {
       return json({
-        connected: Boolean(target),
-        mcpUrl: target?.audience,
+        connected: announced !== undefined,
+        mcpUrl: announced,
         issuer: options.issuer,
         subject: options.subject,
         scopes,
         scenarios,
         sandboxUrl: `${sandboxOrigin}/sandbox.html`,
-        revision,
       });
     }
 
@@ -321,18 +322,17 @@ export async function startDevHost(options: DevHostOptions): Promise<DevHost> {
       if (closed) throw new Error("connect: the dev host is closed");
 
       const url = parseLoopbackUrl(mcpUrl);
-      await closeSessions();
       target = { url, audience: mcpUrl };
+      await closeSessions();
       await sessionFor(scopes).request("tools/list");
-      revision += 1;
-      broadcast({ type: "connected", mcpUrl, revision });
+      announced = mcpUrl;
+      broadcast({ type: "connected", mcpUrl });
     },
 
     reload() {
       if (closed) return;
 
-      revision += 1;
-      broadcast({ type: "reload", revision });
+      broadcast({ type: "reload" });
     },
 
     async close() {

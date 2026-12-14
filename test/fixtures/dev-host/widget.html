@@ -38,6 +38,7 @@
       <strong>Counter</strong> <span id="build">build 1</span> · <span id="dialect"></span>
     </div>
     <p id="count" data-count="">–</p>
+    <p id="note"></p>
     <p id="status"></p>
     <button id="bump" type="button">Bump from widget</button>
     <script type="module">
@@ -62,6 +63,7 @@
         const count = document.getElementById("count");
         count.textContent = String(data.count);
         count.dataset.count = String(data.count);
+        if (typeof data.note === "string") document.getElementById("note").textContent = data.note;
         if (data.probeCsp) fetch("http://127.0.0.1:9/blocked").catch(() => undefined);
       }
 

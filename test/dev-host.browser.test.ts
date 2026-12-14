@@ -13,6 +13,8 @@ import { startFixture } from "./fixtures/dev-host/spawn.ts";
 import type { Fixture } from "./fixtures/dev-host/spawn.ts";
 
 const WIDGET_URI = "ui://counter/widget.html";
+// Replacement patterns and markup that must reach the widget verbatim.
+const NOTE = "R$&D tex $$x$$ bash $'\\n' <!--<script> </script>";
 const screenshots = process.env.DEV_HOST_SCREENSHOTS;
 const temp = mkdtempSync(join(tmpdir(), "dev-host-browser-"));
 const widgetPath = join(temp, "widget.html");
@@ -100,6 +102,7 @@ beforeAll(async () => {
         result: { structuredContent: { count: 1, probeCsp: true } },
       },
       { id: "missing-tool", tool: "does_not_exist" },
+      { id: "dollars", uri: WIDGET_URI, result: { structuredContent: { count: 3, note: NOTE } } },
     ],
   });
   fixture = await startFixture(host.jwksUrl, { DEV_WIDGET_HTML: widgetPath });
@@ -404,6 +407,23 @@ describe("dev host page", () => {
     expect(await page.locator("#harness-error").textContent()).toContain(
       "does_not_exist is not in tools/list",
     );
+  });
+
+  test("a failed run stays in error after a later call instead of hanging in loading", async () => {
+    expect(await open("?scenario=csp-probe")).toBe("error");
+
+    await page.locator('[data-tool="show_counter"]').click();
+    await page.locator("#tool-call").click();
+    await page.locator('[data-outcome="ok"]').waitFor();
+
+    expect(await settled()).toBe("error");
+    expect(await page.locator("#harness-error").textContent()).toContain("CSP violation");
+  });
+
+  test("tool data reaches window.openai verbatim", async () => {
+    expect(await open("?scenario=dollars&dialect=openai")).toBe("ready");
+    expect(await widget().locator("#dialect").textContent()).toBe("window.openai");
+    expect(await widget().locator("#note").textContent()).toBe(NOTE);
   });
 
   test("waits for the connector before routing", async () => {
