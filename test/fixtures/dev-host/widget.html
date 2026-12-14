@@ -40,7 +40,9 @@
     <p id="count" data-count="">–</p>
     <p id="note"></p>
     <p id="status"></p>
+    <p id="deliveries">0</p>
     <button id="bump" type="button">Bump from widget</button>
+    <button id="bump-twice" type="button">Bump twice at once</button>
     <button id="fail" type="button">Failing call</button>
     <button id="plain" type="button">Call without widget</button>
     <script type="module">
@@ -69,6 +71,12 @@
         if (data.probeCsp) fetch("http://127.0.0.1:9/blocked").catch(() => undefined);
       }
 
+      // Counts host-pushed results, so tests can prove a call's response is not pushed again.
+      const delivered = () => {
+        const deliveries = document.getElementById("deliveries");
+        deliveries.textContent = String(Number(deliveries.textContent) + 1);
+      };
+
       function theme(value) {
         if (value) document.body.dataset.theme = value;
       }
@@ -82,6 +90,7 @@
           pending.delete(message.id);
           message.error ? reject(new Error(message.error.message)) : resolve(message.result);
         } else if (message?.method === "ui/notifications/tool-result") {
+          delivered();
           render(message.params.structuredContent);
         } else if (message?.method === "ui/notifications/host-context-changed") {
           theme(message.params.theme);
@@ -96,7 +105,10 @@
         window.addEventListener("openai:set_globals", (event) => {
           const globals = event.detail.globals;
           theme(globals.theme);
-          if (globals.toolOutput) render(globals.toolOutput);
+          if (globals.toolOutput) {
+            delivered();
+            render(globals.toolOutput);
+          }
         });
       }
 
@@ -118,16 +130,24 @@
         }),
       ).observe(document.documentElement);
 
+      const bump = async () => {
+        const result = openai?.callTool
+          ? await openai.callTool("show_counter", { step: 1 })
+          : await request("tools/call", { name: "show_counter", arguments: { step: 1 } });
+        render(result.structuredContent);
+      };
       document.getElementById("bump").addEventListener("click", async () => {
         try {
-          const result = openai?.callTool
-            ? await openai.callTool("show_counter", { step: 1 })
-            : await request("tools/call", { name: "show_counter", arguments: { step: 1 } });
-          render(result.structuredContent);
+          await bump();
           status.textContent = "bumped";
         } catch (error) {
           status.textContent = `bump failed: ${error.message}`;
         }
+      });
+      // Overlapping calls; each renders as it resolves.
+      document.getElementById("bump-twice").addEventListener("click", async () => {
+        await Promise.all([bump(), bump()]);
+        status.textContent = "bumped twice";
       });
 
       // Calls whose results must not become the host's replayed result; they do not render.

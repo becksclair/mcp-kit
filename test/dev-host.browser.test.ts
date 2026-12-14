@@ -229,11 +229,17 @@ describe("dev host page", () => {
       await until(status, (value) => value === "plain done");
       await reloadWithoutCalls(a);
 
-      await widget().locator("#bump").click();
-      await until(status, (value) => value === "bumped");
+      // Two overlapping calls: the one the widget rendered last is replayed.
+      const deliveries = await widget().locator("#deliveries").textContent();
+      await widget().locator("#bump-twice").click();
+      await until(status, (value) => value === "bumped twice");
       const b = (await count())!;
 
-      expect(b).toBe(String(Number(a) + 1));
+      // A later round trip is a barrier for anything the host pushed after the bumps.
+      await widget().locator("#plain").click();
+      await until(status, (value) => value === "plain done");
+
+      expect(await widget().locator("#deliveries").textContent()).toBe(deliveries);
 
       await reloadWithoutCalls(b);
       const lines = await page.locator("#log li").allTextContents();

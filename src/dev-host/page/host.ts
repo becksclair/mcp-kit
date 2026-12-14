@@ -45,6 +45,8 @@ interface Display {
   result: Json;
   /** Who produced the result; a widget call to the mounted widget's tool replaces the replay. */
   source?: "widget";
+  /** For a widget result, the host display it replaced; overlapping widget calls share it. */
+  base?: Display;
 }
 
 interface Mounted {
@@ -483,17 +485,17 @@ async function callFromWidget(from: Mounted, name: string, args: Json): Promise<
         : `${name} is not widget-accessible (set _meta["openai/widgetAccessible"] or ui.visibility)`,
     );
 
-  const replaced = display;
+  const replaced = display?.base ?? display;
   const result = await rpc("tools/call", { name, arguments: args });
   // The widget already has this result as its call's response, so it is not delivered again;
-  // later remounts and replays use it, unless the mount or display changed meanwhile.
+  // later remounts and replays use it, unless the mount changed or the host set a new display.
   if (
     mounted === from &&
-    display === replaced &&
+    (display?.base ?? display) === replaced &&
     !result.isError &&
     resourceUri(tool) === from.uri
   ) {
-    display = { tool, uri: from.uri, input: args, result, source: "widget" };
+    display = { tool, uri: from.uri, input: args, result, source: "widget", base: replaced };
     log("host", "·", `replay target: ${describeDisplay(display)}`);
   }
 
