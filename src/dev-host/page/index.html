@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-harness-state="loading">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MCP dev host</title>
+    <link rel="stylesheet" href="/host.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to main content</a>
+    <header class="topbar">
+      <h1>MCP dev host</h1>
+      <span id="connection" class="badge">waiting for connector</span>
+      <span class="state"
+        >state: <strong id="harness-status" aria-live="polite">loading</strong></span
+      >
+    </header>
+    <p id="harness-error" class="error" role="alert" hidden></p>
+
+    <div class="layout">
+      <nav class="sidebar" aria-label="Scenarios, tools and scopes">
+        <section aria-labelledby="scenarios-heading">
+          <h2 id="scenarios-heading">Scenarios</h2>
+          <ul id="scenario-list" class="picker"></ul>
+          <p id="scenario-empty" class="muted" hidden>No scenarios configured.</p>
+        </section>
+
+        <section aria-labelledby="tools-heading">
+          <h2 id="tools-heading">Tools</h2>
+          <label class="filter"
+            >Filter <input id="tool-filter" type="search" autocomplete="off"
+          /></label>
+          <ul id="tool-list" class="picker"></ul>
+        </section>
+
+        <fieldset id="scopes">
+          <legend>Token scopes</legend>
+          <div id="scope-list"></div>
+          <p class="muted">
+            Applies to the next call. Unchecked scopes are left out of the signed token.
+          </p>
+        </fieldset>
+      </nav>
+
+      <main id="main" tabindex="-1">
+        <section id="getting-started" class="card" aria-labelledby="start-heading">
+          <h2 id="start-heading">Get started</h2>
+          <p id="start-text">
+            Waiting for the connector. Your script calls <code>host.connect(mcpUrl)</code> once the
+            server prints its URL.
+          </p>
+          <button id="start-action" type="button" class="primary" hidden></button>
+        </section>
+
+        <section id="tool-pane" class="card" aria-labelledby="tool-heading" hidden>
+          <h2 id="tool-heading">Tool</h2>
+          <p id="tool-description" class="muted"></p>
+          <form id="tool-form" novalidate>
+            <div id="tool-fields"></div>
+            <details>
+              <summary>Arguments as JSON</summary>
+              <pre id="tool-args"></pre>
+            </details>
+            <div class="actions">
+              <button id="tool-call" type="submit" class="primary">Call tool</button>
+              <span id="tool-scopes" class="muted"></span>
+            </div>
+          </form>
+          <div id="tool-outcome" aria-live="polite"></div>
+        </section>
+
+        <section id="widget-pane" class="card" aria-labelledby="widget-heading" hidden>
+          <h2 id="widget-heading">Widget</h2>
+          <div class="toolbar" role="group" aria-label="Widget controls">
+            <label
+              >Dialect
+              <select id="dialect">
+                <option value="apps">MCP Apps</option>
+                <option value="openai">window.openai</option>
+              </select>
+            </label>
+            <label
+              >Theme
+              <select id="theme">
+                <option value="light">light</option>
+                <option value="dark">dark</option>
+              </select>
+            </label>
+            <label
+              >Width
+              <select id="width">
+                <option value="360">360 px</option>
+                <option value="480">480 px</option>
+                <option value="768">768 px</option>
+                <option value="1024">1024 px</option>
+              </select>
+            </label>
+            <label
+              >Display
+              <select id="mode">
+                <option value="inline">inline</option>
+                <option value="fullscreen">fullscreen</option>
+                <option value="pip">picture-in-picture</option>
+              </select>
+            </label>
+            <button id="reload-widget" type="button">Reload widget</button>
+            <button id="replay" type="button">Replay result</button>
+            <button id="teardown" type="button">Teardown</button>
+          </div>
+          <p id="widget-source" class="muted"></p>
+          <div id="stage" class="stage"></div>
+        </section>
+      </main>
+
+      <aside class="panels" aria-label="Diagnostics">
+        <details id="log-panel" open>
+          <summary>Bridge log (<span id="log-count">0</span>)</summary>
+          <button id="log-clear" type="button" class="small">Clear</button>
+          <ol id="log"></ol>
+        </details>
+        <details id="csp-panel">
+          <summary>CSP (<span id="csp-count">0</span> violations)</summary>
+          <h3>Applied policy</h3>
+          <pre id="csp-policy">(no widget mounted)</pre>
+          <h3>Violations</h3>
+          <ul id="csp-violations"></ul>
+        </details>
+      </aside>
+    </div>
+    <script type="module" src="/host.js"></script>
+  </body>
+</html>

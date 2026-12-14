@@ -23,8 +23,50 @@ test("the toolkit uses built-in SQLite without a native driver or ORM", () => {
   }
 });
 
+// `./dev-host` is the only source-shipped entry: Bun-only development tooling that the root must
+// not re-export, so production imports of the root never load it or its optional peers.
+const NOT_MIRRORED = new Set(["./oxlint-spacing", "./dev-host"]);
+
+test("only the dev host is shipped as source, outside the root and production dependencies", () => {
+  const sourceEntries = Object.entries(manifest.exports)
+    .filter(([, entry]) => typeof entry === "object" && !entry.import.startsWith("./dist/"))
+    .map(([path]) => path);
+
+  assert.deepEqual(sourceEntries, ["./dev-host"]);
+  assert.deepEqual(manifest.exports["./dev-host"], {
+    types: "./src/dev-host/index.ts",
+    import: "./src/dev-host/index.ts",
+  });
+  assert.ok(manifest.files.includes("src/dev-host"));
+
+  for (const peer of ["@modelcontextprotocol/ext-apps", "@modelcontextprotocol/client"]) {
+    assert.equal(manifest.dependencies[peer], undefined, `${peer} must stay out of dependencies`);
+    assert.equal(
+      manifest.peerDependenciesMeta[peer]?.optional,
+      true,
+      `${peer} must be an optional peer`,
+    );
+  }
+
+  for (const [path, entry] of Object.entries(manifest.exports)) {
+    if (NOT_MIRRORED.has(path)) continue;
+
+    assert.match(entry.import, /^\.\/dist\//, `${path} must still ship from dist`);
+  }
+});
+
+test("built production modules never import the dev host or its peers", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const files = await readdir(new URL("../dist/", import.meta.url), { recursive: true });
+  for (const file of files.filter((name) => name.endsWith(".js"))) {
+    const source = readFileSync(new URL(`../dist/${file}`, import.meta.url), "utf8");
+
+    assert.doesNotMatch(source, /dev-host|ext-apps|@modelcontextprotocol\/client/, file);
+  }
+});
+
 test("the package root re-exports each public subpath's values and types", async () => {
-  const entries = Object.entries(manifest.exports).filter(([path]) => path !== "./oxlint-spacing");
+  const entries = Object.entries(manifest.exports).filter(([path]) => !NOT_MIRRORED.has(path));
   for (const [path, entry] of entries) {
     assert.ok(entry.types, `Missing types export for ${path}`);
   }
