@@ -717,6 +717,7 @@ function renderFields(tool: Tool, values: Json): void {
     const property = flattenProperty(schema, declared) ?? {
       title: declared.title,
       description: declared.description,
+      default: declared.default,
     };
     const id = `field-${name}`;
     const type = schemaType(property);
@@ -730,7 +731,7 @@ function renderFields(tool: Tool, values: Json): void {
     let input: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
     if (property.enum) {
       const select = document.createElement("select");
-      if (!required.has(name)) select.append(new Option("(not set)", ""));
+      if (!required.has(name) || property.nullable) select.append(new Option("(not set)", ""));
       for (const option of property.enum)
         select.append(new Option(String(option), JSON.stringify(option)));
       select.value = value === undefined ? "" : JSON.stringify(value);
@@ -1262,8 +1263,10 @@ function listen(): void {
   };
   // A connect() broadcast can land before the stream opens; resync from the state endpoint.
   events.addEventListener("open", async () => {
-    const state = (await (await fetch("/api/state")).json()) as HostState;
-    if (!state.connected || routed) return;
+    const state = (await fetch("/api/state")
+      .then((response) => response.json())
+      .catch(() => undefined)) as HostState | undefined;
+    if (!state?.connected || routed) return;
 
     host!.connected = true;
     host!.mcpUrl = state.mcpUrl;

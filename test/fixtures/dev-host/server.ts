@@ -130,7 +130,10 @@ const runtime = createMcpHttpApp({
     );
     server.registerTool(
       "current_status",
-      { description: "Echoes its arguments.", inputSchema: fromJsonSchema(CURRENT_STATUS as never) },
+      {
+        description: "Echoes its arguments.",
+        inputSchema: fromJsonSchema(CURRENT_STATUS as never),
+      },
       echo,
     );
     server.registerTool(

@@ -323,6 +323,7 @@ export async function startDevHost(options: DevHostOptions): Promise<DevHost> {
 
       const url = parseLoopbackUrl(mcpUrl);
       target = { url, audience: mcpUrl };
+      announced = undefined;
       await closeSessions();
       await sessionFor(scopes).request("tools/list");
       announced = mcpUrl;
