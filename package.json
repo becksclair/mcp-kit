@@ -9,6 +9,7 @@
   },
   "files": [
     "dist",
+    "src/dev-host",
     "oxlint",
     "README.md",
     "LICENSE"
@@ -39,18 +40,24 @@
       "types": "./dist/events.d.ts",
       "import": "./dist/events.js"
     },
-    "./oxlint-spacing": "./oxlint/semantic-spacing.mjs"
+    "./oxlint-spacing": "./oxlint/semantic-spacing.mjs",
+    "./dev-host": {
+      "types": "./src/dev-host/index.ts",
+      "import": "./src/dev-host/index.ts"
+    }
   },
   "scripts": {
     "prepare": "tsc -p tsconfig.build.json",
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p src/dev-host && tsc --noEmit -p src/dev-host/page",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "fmt": "oxlint --fix && oxfmt --write",
     "fmt:check": "oxfmt --check",
     "test": "tsx --test --test-concurrency=6 'src/**/*.test.ts' 'oxlint/**/*.test.mjs'",
-    "verify": "bun run fmt:check && bun run lint && bun run typecheck && bun run build && bun run test && node --test test/package.test.mjs"
+    "verify": "bun run fmt:check && bun run lint && bun run typecheck && bun run build && bun run test && node --test test/package.test.mjs && bun run test:host",
+    "test:host": "bun test test/dev-host.test.ts",
+    "test:browser": "bun test --timeout 60000 test/dev-host.browser.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/express": "2.0.2",
@@ -61,12 +68,29 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/core": "2.4.0",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@types/bun": "1.4.5",
     "@types/express": "5.0.6",
     "@types/node": "24.19.2",
     "oxfmt": "^0.76.0",
     "oxlint": "^1.91.0",
+    "playwright": "1.65.2",
     "tsx": "4.23.15",
     "typescript": "6.0.3"
+  },
+  "peerDependencies": {
+    "@modelcontextprotocol/client": "^2.0.0",
+    "@modelcontextprotocol/ext-apps": "^2.0.4"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/client": {
+      "optional": true
+    },
+    "@modelcontextprotocol/ext-apps": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=24.15.0"

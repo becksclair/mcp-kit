@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Counter widget</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 12px;
+        font-family: system-ui, sans-serif;
+        color: #1d1d1b;
+        background: #fff;
+      }
+      body[data-theme="dark"] {
+        color: #ececea;
+        background: #1f1f1d;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      #count {
+        font-size: 28px;
+        font-weight: 700;
+        margin: 4px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="row">
+      <img
+        alt=""
+        width="16"
+        height="16"
+        src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9IiMyNTU3ZDYiLz48L3N2Zz4="
+      />
+      <strong>Counter</strong> <span id="build">build 1</span> · <span id="dialect"></span>
+    </div>
+    <p id="count" data-count="">–</p>
+    <p id="note"></p>
+    <p id="status"></p>
+    <button id="bump" type="button">Bump from widget</button>
+    <script type="module">
+      const openai = window.openai;
+      const status = document.getElementById("status");
+      document.getElementById("dialect").textContent = openai ? "window.openai" : "MCP Apps";
+      document.body.dataset.dialect = openai ? "openai" : "apps";
+
+      let nextId = 0;
+      const pending = new Map();
+      const post = (message) => window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+      const request = (method, params) =>
+        new Promise((resolve, reject) => {
+          const id = ++nextId;
+          pending.set(id, { resolve, reject });
+          post({ id, method, params });
+        });
+
+      function render(data) {
+        if (!data || typeof data.count !== "number") return;
+
+        const count = document.getElementById("count");
+        count.textContent = String(data.count);
+        count.dataset.count = String(data.count);
+        if (typeof data.note === "string") document.getElementById("note").textContent = data.note;
+        if (data.probeCsp) fetch("http://127.0.0.1:9/blocked").catch(() => undefined);
+      }
+
+      function theme(value) {
+        if (value) document.body.dataset.theme = value;
+      }
+
+      window.addEventListener("message", (event) => {
+        if (event.source !== window.parent) return;
+
+        const message = event.data;
+        if (message?.id !== undefined && pending.has(message.id)) {
+          const { resolve, reject } = pending.get(message.id);
+          pending.delete(message.id);
+          message.error ? reject(new Error(message.error.message)) : resolve(message.result);
+        } else if (message?.method === "ui/notifications/tool-result") {
+          render(message.params.structuredContent);
+        } else if (message?.method === "ui/notifications/host-context-changed") {
+          theme(message.params.theme);
+        } else if (message?.method === "ui/resource-teardown") {
+          post({ id: message.id, result: {} });
+        }
+      });
+
+      if (openai) {
+        theme(openai.theme);
+        render(openai.toolOutput);
+        window.addEventListener("openai:set_globals", (event) => {
+          const globals = event.detail.globals;
+          theme(globals.theme);
+          if (globals.toolOutput) render(globals.toolOutput);
+        });
+      }
+
+      // Like real widgets, it completes the MCP Apps handshake even when window.openai exists.
+      const init = await request("ui/initialize", {
+        protocolVersion: "2026-01-26",
+        appInfo: { name: "counter", version: "1.0.0" },
+        appCapabilities: {},
+      });
+      theme(init.hostContext?.theme);
+      post({ method: "ui/notifications/initialized", params: {} });
+      new ResizeObserver(() =>
+        post({
+          method: "ui/notifications/size-changed",
+          params: {
+            width: document.documentElement.scrollWidth,
+            height: document.documentElement.scrollHeight,
+          },
+        }),
+      ).observe(document.documentElement);
+
+      document.getElementById("bump").addEventListener("click", async () => {
+        try {
+          const result = openai?.callTool
+            ? await openai.callTool("show_counter", { step: 1 })
+            : await request("tools/call", { name: "show_counter", arguments: { step: 1 } });
+          render(result.structuredContent);
+          status.textContent = "bumped";
+        } catch (error) {
+          status.textContent = `bump failed: ${error.message}`;
+        }
+      });
+    </script>
+  </body>
+</html>

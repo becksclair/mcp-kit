@@ -16,7 +16,7 @@ jobs:
   verify:
     # oxlint JS plugins require more memory than swapless ubuntu-slim containers.
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
 
@@ -35,6 +35,12 @@ jobs:
         env:
           TMPDIR: /dev/shm
         run: bun run verify
+
+      - name: Install Chromium for the dev host browser tests
+        run: bunx playwright install --with-deps chromium
+
+      - name: Dev host browser tests
+        run: bun run test:browser
 
       - name: Check tracked files after install and verification
         run: git diff --exit-code HEAD --
