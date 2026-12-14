@@ -11,8 +11,13 @@ const ISSUER = "https://issuer.example.test";
 let host: DevHost;
 let fixture: Fixture;
 
-async function api(method: string, params: Record<string, unknown>, scopes: string[]) {
-  const response = await fetch(new URL("api/mcp", host.url), {
+async function api(
+  method: string,
+  params: Record<string, unknown>,
+  scopes: string[],
+  target: DevHost = host,
+) {
+  const response = await fetch(new URL("api/mcp", target.url), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ method, params, scopes }),
@@ -179,6 +184,55 @@ describe("dev host", () => {
         ],
       }),
     ).rejects.toThrow(/duplicated/);
+    await expect(
+      startDevHost({ issuer: "i", subject: "s", scopes: [], requestTimeoutMs: 0 }),
+    ).rejects.toThrow(/requestTimeoutMs/);
+  });
+
+  test("waits past the old 30-second limit for a long tool call and sends it once", async () => {
+    const slowCalls = async (target: DevHost = host) =>
+      (await api("tools/call", { name: "stats", arguments: {} }, ["read"], target)).body.result
+        .structuredContent.calls.slow ?? 0;
+    const before = await slowCalls();
+
+    const { status, body } = await api("tools/call", { name: "slow", arguments: { ms: 31_000 } }, [
+      "read",
+    ]);
+
+    expect(status).toBe(200);
+    expect(body.result.structuredContent).toEqual({ ms: 31_000 });
+    expect(await slowCalls()).toBe(before + 1);
+  }, 45_000);
+
+  test("reports a call past requestTimeoutMs as a timeout and never retries it", async () => {
+    const short = await startDevHost({
+      issuer: ISSUER,
+      subject: "dev-user",
+      scopes: ["read"],
+      requestTimeoutMs: 300,
+    });
+    const connector = await startFixture(short.jwksUrl);
+    try {
+      await short.connect(connector.mcpUrl);
+
+      const { status, body } = await api(
+        "tools/call",
+        { name: "slow", arguments: { ms: 1_000 } },
+        ["read"],
+        short,
+      );
+
+      expect(status).toBe(504);
+      expect(body.error.message).toMatch(/tools\/call timed out after 0\.3s.*does not retry/);
+
+      await Bun.sleep(1_200);
+      const stats = await api("tools/call", { name: "stats", arguments: {} }, ["read"], short);
+
+      expect(stats.body.result.structuredContent.calls.slow).toBe(1);
+    } finally {
+      await short.close();
+      connector.stop();
+    }
   });
 });
 
