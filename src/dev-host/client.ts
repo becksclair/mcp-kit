@@ -12,7 +12,7 @@ interface Reply {
   error?: { code: number; message: string; data?: unknown };
 }
 
-export const CLIENT_PROTOCOL_VERSION = "2025-11-25";
+const CLIENT_PROTOCOL_VERSION = "2025-11-25";
 const REQUEST_TIMEOUT_MS = 30_000;
 
 /** A failed MCP request with the HTTP status or JSON-RPC error the server returned. */
@@ -89,10 +89,6 @@ export class McpSession {
     private readonly endpoint: URL,
     private readonly sign: () => Promise<string>,
   ) {}
-
-  get negotiatedProtocolVersion(): string | undefined {
-    return this.protocolVersion;
-  }
 
   private headers(token: string): Record<string, string> {
     return {

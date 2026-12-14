@@ -41,7 +41,7 @@ export function widgetContentSecurityPolicy(csp: DeclaredCsp | undefined): strin
     .join("; ");
 }
 
-export const INNER_SANDBOX = "allow-scripts allow-same-origin allow-forms";
+const INNER_SANDBOX = "allow-scripts allow-same-origin allow-forms";
 
 // Runs first in the widget document, so it observes every violation and error.
 function reporter(): void {

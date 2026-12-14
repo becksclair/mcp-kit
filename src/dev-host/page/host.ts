@@ -651,22 +651,20 @@ async function mount(current: Display, run: number): Promise<void> {
   bridge.onrequestteardown = () => void teardown("requested by the widget");
   bridge.onloggingmessage = ({ level, data }) => log("apps", "←", `log ${level}`, data);
 
-  const listeners = new Set<(event: MessageEvent) => void>();
+  const listener = (event: MessageEvent) => {
+    if (event.source !== sandboxWindow || event.origin !== sandboxOrigin) return;
+
+    const data = event.data as Json | null;
+    if (!data || typeof data !== "object") return;
+    if (data.__devHostSandbox) return handleSandbox(data.__devHostSandbox as Json, { loaded });
+    if (data.__devHostOpenai) return void handleOpenai(data.__devHostOpenai as never);
+    if (data.jsonrpc !== "2.0") return;
+
+    log("apps", "←", describe(data), data);
+    transport.onmessage?.(data as BridgeMessage);
+  };
   const transport: BridgeTransport = {
     async start() {
-      const listener = (event: MessageEvent) => {
-        if (event.source !== sandboxWindow || event.origin !== sandboxOrigin) return;
-
-        const data = event.data as Json | null;
-        if (!data || typeof data !== "object") return;
-        if (data.__devHostSandbox) return handleSandbox(data.__devHostSandbox as Json, { loaded });
-        if (data.__devHostOpenai) return void handleOpenai(data.__devHostOpenai as never);
-        if (data.jsonrpc !== "2.0") return;
-
-        log("apps", "←", describe(data), data);
-        transport.onmessage?.(data as BridgeMessage);
-      };
-      listeners.add(listener);
       window.addEventListener("message", listener);
     },
     async send(message) {
@@ -674,8 +672,7 @@ async function mount(current: Display, run: number): Promise<void> {
       post(message);
     },
     async close() {
-      for (const listener of listeners) window.removeEventListener("message", listener);
-      listeners.clear();
+      window.removeEventListener("message", listener);
       transport.onclose?.();
     },
   };

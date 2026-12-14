@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { JWK } from "jose";
 
-export interface SigningKey {
+interface SigningKey {
   jwks: { keys: JWK[] };
   sign(audience: string, scopes: readonly string[]): Promise<string>;
 }
