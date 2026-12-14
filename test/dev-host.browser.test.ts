@@ -273,36 +273,36 @@ describe("dev host page", () => {
   });
 
   test("forms resolve local $refs and nullable unions from schemars output", async () => {
-    expect(await open("?tool=show_scene")).toBe("ready");
+    expect(await open("?tool=pick_scene")).toBe("ready");
     expect(await page.locator("#field-target").evaluate((element) => element.tagName)).toBe(
       "SELECT",
     );
     expect(await page.locator("#field-target option").allTextContents()).toEqual([
-      "bedroom_lg",
-      "skadi",
-      "living_room",
+      "desk",
+      "kitchen",
+      "hallway",
     ]);
     expect(await page.locator("#field-scene option").allTextContents()).toEqual([
       "clock",
-      "saturn",
+      "planet",
     ]);
     expect(await page.locator("#field-target").getAttribute("aria-required")).toBe("true");
 
-    await page.locator("#field-scene").selectOption("saturn");
-    await page.locator("#field-target").selectOption("skadi");
+    await page.locator("#field-scene").selectOption("planet");
+    await page.locator("#field-target").selectOption("kitchen");
     await page.locator("#tool-call").click();
     await page.locator('[data-outcome="ok"]').waitFor();
 
     expect(JSON.parse((await page.locator("#tool-outcome pre").first().textContent())!)).toEqual({
-      received: { scene: "saturn", target: "skadi" },
+      received: { scene: "planet", target: "kitchen" },
     });
 
-    expect(await open("?tool=now_playing")).toBe("ready");
+    expect(await open("?tool=current_status")).toBe("ready");
     expect(await page.locator("#field-target option").allTextContents()).toEqual([
       "(not set)",
-      "bedroom_lg",
-      "skadi",
-      "living_room",
+      "desk",
+      "kitchen",
+      "hallway",
     ]);
     expect(await page.locator("#field-target").getAttribute("aria-required")).toBeNull();
 

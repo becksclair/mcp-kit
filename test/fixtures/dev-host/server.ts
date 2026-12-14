@@ -20,16 +20,16 @@ const base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
 
 let count = 0;
 const calls: Record<string, number> = {};
-// Verbatim schemars 2020-12 output from a downstream connector: local $refs and nullable unions.
-const TARGETS = { enum: ["bedroom_lg", "skadi", "living_room"], type: "string" };
-const SHOW_SCENE = {
-  $defs: { Scene: { enum: ["clock", "saturn"], type: "string" }, Target: TARGETS },
+// Shaped like schemars 2020-12 output: local $refs and nullable unions.
+const TARGETS = { enum: ["desk", "kitchen", "hallway"], type: "string" };
+const PICK_SCENE = {
+  $defs: { Scene: { enum: ["clock", "planet"], type: "string" }, Target: TARGETS },
   properties: { scene: { $ref: "#/$defs/Scene" }, target: { $ref: "#/$defs/Target" } },
   required: ["target", "scene"],
   additionalProperties: false,
   type: "object",
 };
-const NOW_PLAYING = {
+const CURRENT_STATUS = {
   $defs: { Target: TARGETS },
   properties: { target: { anyOf: [{ $ref: "#/$defs/Target" }, { type: "null" }] } },
   additionalProperties: false,
@@ -124,13 +124,13 @@ const runtime = createMcpHttpApp({
       structuredContent: { received: args as Record<string, unknown> },
     });
     server.registerTool(
-      "show_scene",
-      { description: "Echoes its arguments.", inputSchema: fromJsonSchema(SHOW_SCENE as never) },
+      "pick_scene",
+      { description: "Echoes its arguments.", inputSchema: fromJsonSchema(PICK_SCENE as never) },
       echo,
     );
     server.registerTool(
-      "now_playing",
-      { description: "Echoes its arguments.", inputSchema: fromJsonSchema(NOW_PLAYING as never) },
+      "current_status",
+      { description: "Echoes its arguments.", inputSchema: fromJsonSchema(CURRENT_STATUS as never) },
       echo,
     );
     server.registerTool(
