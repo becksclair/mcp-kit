@@ -141,6 +141,28 @@ const runtime = createMcpHttpApp({
       { description: "Echoes its arguments.", inputSchema: fromJsonSchema(RECURSIVE as never) },
       echo,
     );
+    // Widget-callable tools whose results must never become the replayed result.
+    server.registerTool(
+      "fail_counter",
+      { description: "Always fails.", inputSchema: z.object({}), _meta: widgetMeta },
+      async () => ({
+        content: [{ type: "text", text: "failed" }],
+        structuredContent: { count: 999, label: "plain", loud: false },
+        isError: true,
+      }),
+    );
+    server.registerTool(
+      "plain_note",
+      {
+        description: "Widget-callable, renders no widget.",
+        inputSchema: z.object({}),
+        _meta: { "openai/widgetAccessible": true },
+      },
+      async () => ({
+        content: [{ type: "text", text: "note" }],
+        structuredContent: { count: 777, label: "plain", loud: false },
+      }),
+    );
     server.registerTool(
       "stats",
       { description: "Side-effect-free call counts.", inputSchema: z.object({}) },

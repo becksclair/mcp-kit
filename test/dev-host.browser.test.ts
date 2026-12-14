@@ -201,6 +201,71 @@ describe("dev host page", () => {
     });
   }
 
+  for (const dialect of ["apps", "openai"] as const) {
+    test(`${dialect}: replays the latest same-widget result the widget rendered`, async () => {
+      expect(await open(`?scenario=counter&dialect=${dialect}`)).toBe("ready");
+
+      const count = () => widget().locator("#count").textContent();
+      const status = () => widget().locator("#status").textContent();
+      const markStale = () =>
+        widget()
+          .locator("#count")
+          .evaluate((element) => (element.textContent = "stale"));
+      const reloadWithoutCalls = async (expected: string) => {
+        const before = await calls();
+        await markStale();
+        host.reload();
+        await until(count, (value) => value === expected);
+
+        expect(await settled()).toBe("ready");
+        expect(await calls()).toEqual(before);
+      };
+      const a = (await count())!;
+
+      // isError results and results from tools without this widget are not adopted.
+      await widget().locator("#fail").click();
+      await until(status, (value) => value === "fail done");
+      await widget().locator("#plain").click();
+      await until(status, (value) => value === "plain done");
+      await reloadWithoutCalls(a);
+
+      // Two overlapping calls: the one the widget rendered last is replayed.
+      const deliveries = await widget().locator("#deliveries").textContent();
+      await widget().locator("#bump-twice").click();
+      await until(status, (value) => value === "bumped twice");
+      const b = (await count())!;
+
+      // A later round trip is a barrier for anything the host pushed after the bumps.
+      await widget().locator("#plain").click();
+      await until(status, (value) => value === "plain done");
+
+      expect(await widget().locator("#deliveries").textContent()).toBe(deliveries);
+
+      await reloadWithoutCalls(b);
+      const lines = await page.locator("#log li").allTextContents();
+
+      expect(lines.some((line) => line.includes("show_counter result from the widget"))).toBe(true);
+
+      const before = await calls();
+      await page.locator("#reload-widget").click();
+
+      expect(await settled()).toBe("ready");
+      expect(await count()).toBe(b);
+
+      await markStale();
+      await page.locator("#replay").click();
+      await until(count, (value) => value === b);
+
+      expect(await calls()).toEqual(before);
+
+      // Selecting the scenario again runs it fresh from the host.
+      await page.locator('[data-scenario="counter"]').click();
+
+      expect(await settled()).toBe("ready");
+      expect(await count()).toBe(String(Number(b) + 2));
+    });
+  }
+
   test("canned scenarios render without calling a tool", async () => {
     const before = await calls();
 

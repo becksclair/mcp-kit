@@ -43,6 +43,10 @@ interface Display {
   uri: string;
   input: Json;
   result: Json;
+  /** Who produced the result; a widget call to the mounted widget's tool replaces the replay. */
+  source?: "widget";
+  /** For a widget result, the host display it replaced; overlapping widget calls share it. */
+  base?: Display;
 }
 
 interface Mounted {
@@ -470,7 +474,8 @@ async function unmount(reason: string, notify: boolean): Promise<void> {
   current.frameHost.remove();
 }
 
-async function callFromWidget(dialect: Dialect, name: string, args: Json): Promise<Json> {
+async function callFromWidget(from: Mounted, name: string, args: Json): Promise<Json> {
+  const { dialect } = from;
   const tool = tools.find((candidate) => candidate.name === name);
   if (!tool) throw new Error(`unknown tool ${name}`);
   if (!appVisible(tool, dialect))
@@ -480,7 +485,25 @@ async function callFromWidget(dialect: Dialect, name: string, args: Json): Promi
         : `${name} is not widget-accessible (set _meta["openai/widgetAccessible"] or ui.visibility)`,
     );
 
-  return rpc("tools/call", { name, arguments: args });
+  const replaced = display?.base ?? display;
+  const result = await rpc("tools/call", { name, arguments: args });
+  // The widget already has this result as its call's response, so it is not delivered again;
+  // later remounts and replays use it, unless the mount changed or the host set a new display.
+  if (
+    mounted === from &&
+    (display?.base ?? display) === replaced &&
+    !result.isError &&
+    resourceUri(tool) === from.uri
+  ) {
+    display = { tool, uri: from.uri, input: args, result, source: "widget", base: replaced };
+    log("host", "·", `replay target: ${describeDisplay(display)}`);
+  }
+
+  return result;
+}
+
+function describeDisplay(current: Display): string {
+  return `${current.tool?.name ?? current.uri} result from the ${current.source ?? "host"}`;
 }
 
 async function handleOpenai(message: { id?: number; op?: string; args?: Json }): Promise<void> {
@@ -494,7 +517,7 @@ async function handleOpenai(message: { id?: number; op?: string; args?: Json }):
   try {
     switch (message.op) {
       case "callTool":
-        result = await callFromWidget("openai", String(args.name), (args.arguments as Json) ?? {});
+        result = await callFromWidget(current, String(args.name), (args.arguments as Json) ?? {});
         break;
       case "setWidgetState":
         widgetState = args.state ?? null;
@@ -571,6 +594,7 @@ async function mount(current: Display, run: number): Promise<void> {
 
   await unmount("replaced", false);
   resetFailures();
+  log("host", "·", `rendering ${describeDisplay(current)}`);
 
   const resource = await readResource(current.uri);
   if (run !== runId) return;
@@ -629,7 +653,7 @@ async function mount(current: Display, run: number): Promise<void> {
   };
   bridge.onsizechange = ({ height }) => setFrameHeight(height);
   bridge.oncalltool = async (params) =>
-    (await callFromWidget("apps", params.name, (params.arguments as Json) ?? {})) as never;
+    (await callFromWidget(target, params.name, (params.arguments as Json) ?? {})) as never;
   bridge.onreadresource = async (params) =>
     (await rpc("resources/read", { uri: params.uri })) as never;
   bridge.onopenlink = async ({ url }) => {
@@ -1237,7 +1261,7 @@ function bindControls(): void {
   ui.replay.addEventListener("click", () => {
     if (!mounted || !display) return;
 
-    log(mounted.dialect, "→", "replay last result (no tool call)");
+    log(mounted.dialect, "→", `replay ${describeDisplay(display)} (no tool call)`);
     sendResult(mounted, display);
   });
   ui.teardown.addEventListener("click", () => void teardown("teardown button"));
