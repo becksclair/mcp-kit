@@ -26,7 +26,7 @@ In a consuming repository (use HTTPS + a pinned tag or commit SHA so GitHub Acti
 ```json
 {
   "dependencies": {
-    "@heliasar/mcp-kit": "git+https://github.com/becksclair/mcp-kit.git#v0.1.2"
+    "@heliasar/mcp-kit": "git+https://github.com/becksclair/mcp-kit.git#v0.1.3"
   }
 }
 ```
@@ -178,12 +178,12 @@ In a rendering host, Tab to **Show more** and press Enter. It should become **Sh
 
 `@heliasar/mcp-kit/dev-host` runs a local MCP host in your browser. It calls your connector over Streamable HTTP and signs every request with a fresh JWT, so the connector runs its real verifier instead of a bypass. It renders `ui://` resources in a sandbox on a second loopback origin with the declared CSP applied.
 
-It is Bun-only development tooling, shipped as TypeScript source. It works from a commit pin installed with `bun install --frozen-lockfile --ignore-scripts`, without `dist` or `prepare`. Production code never imports it, and the package root does not re-export it. Add the kit and the two optional peers as development dependencies:
+It is Bun-only development tooling, shipped as TypeScript source. It works from a tag or commit pin installed with `bun install --frozen-lockfile --ignore-scripts`, without `dist` or `prepare`. Production code never imports it, and the package root does not re-export it. Add the kit and the two optional peers as development dependencies:
 
 ```json
 {
   "devDependencies": {
-    "@heliasar/mcp-kit": "github:becksclair/mcp-kit#<full-commit-sha>",
+    "@heliasar/mcp-kit": "github:becksclair/mcp-kit#v0.1.3",
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "@modelcontextprotocol/client": "2.4.0",
     "@types/bun": "1.4.5"
