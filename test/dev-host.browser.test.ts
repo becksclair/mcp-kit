@@ -269,6 +269,53 @@ describe("dev host page", () => {
     expect(await page.locator("#field-step").getAttribute("aria-invalid")).toBe("true");
   });
 
+  test("forms resolve local $refs and nullable unions from schemars output", async () => {
+    expect(await open("?tool=show_scene")).toBe("ready");
+    expect(await page.locator("#field-target").evaluate((element) => element.tagName)).toBe(
+      "SELECT",
+    );
+    expect(await page.locator("#field-target option").allTextContents()).toEqual([
+      "bedroom_lg",
+      "skadi",
+      "living_room",
+    ]);
+    expect(await page.locator("#field-scene option").allTextContents()).toEqual([
+      "clock",
+      "saturn",
+    ]);
+    expect(await page.locator("#field-target").getAttribute("aria-required")).toBe("true");
+
+    await page.locator("#field-scene").selectOption("saturn");
+    await page.locator("#field-target").selectOption("skadi");
+    await page.locator("#tool-call").click();
+    await page.locator('[data-outcome="ok"]').waitFor();
+
+    expect(JSON.parse((await page.locator("#tool-outcome pre").first().textContent())!)).toEqual({
+      received: { scene: "saturn", target: "skadi" },
+    });
+
+    expect(await open("?tool=now_playing")).toBe("ready");
+    expect(await page.locator("#field-target option").allTextContents()).toEqual([
+      "(not set)",
+      "bedroom_lg",
+      "skadi",
+      "living_room",
+    ]);
+    expect(await page.locator("#field-target").getAttribute("aria-required")).toBeNull();
+
+    await page.locator("#tool-call").click();
+    await page.locator('[data-outcome="ok"]').waitFor();
+
+    expect(JSON.parse((await page.locator("#tool-outcome pre").first().textContent())!)).toEqual({
+      received: {},
+    });
+
+    expect(await open("?tool=recursive")).toBe("ready");
+    expect(await page.locator("#field-node").evaluate((element) => element.tagName)).toBe(
+      "TEXTAREA",
+    );
+  });
+
   test("reload re-reads the widget and replays the last result without calling the tool", async () => {
     expect(await open("?scenario=counter")).toBe("ready");
 

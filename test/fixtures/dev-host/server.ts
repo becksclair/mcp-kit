@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { McpServer, requireScopes } from "@modelcontextprotocol/server";
+import { fromJsonSchema, McpServer, requireScopes } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { createMcpHttpApp } from "../../../src/http.ts";
 
@@ -20,6 +20,29 @@ const base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
 
 let count = 0;
 const calls: Record<string, number> = {};
+// Verbatim schemars 2020-12 output from a downstream connector: local $refs and nullable unions.
+const TARGETS = { enum: ["bedroom_lg", "skadi", "living_room"], type: "string" };
+const SHOW_SCENE = {
+  $defs: { Scene: { enum: ["clock", "saturn"], type: "string" }, Target: TARGETS },
+  properties: { scene: { $ref: "#/$defs/Scene" }, target: { $ref: "#/$defs/Target" } },
+  required: ["target", "scene"],
+  additionalProperties: false,
+  type: "object",
+};
+const NOW_PLAYING = {
+  $defs: { Target: TARGETS },
+  properties: { target: { anyOf: [{ $ref: "#/$defs/Target" }, { type: "null" }] } },
+  additionalProperties: false,
+  type: "object",
+};
+const RECURSIVE = {
+  $defs: { Node: { type: "object", properties: { child: { $ref: "#/$defs/Node" } } } },
+  properties: {
+    node: { $ref: "#/$defs/Node" },
+  },
+  type: "object",
+};
+
 const widgetMeta = {
   ui: { resourceUri: WIDGET_URI },
   "openai/outputTemplate": WIDGET_URI,
@@ -95,6 +118,25 @@ const runtime = createMcpHttpApp({
           structuredContent: { count, label: "plain", loud: false },
         };
       },
+    );
+    const echo = async (args: unknown) => ({
+      content: [{ type: "text" as const, text: JSON.stringify(args) }],
+      structuredContent: { received: args as Record<string, unknown> },
+    });
+    server.registerTool(
+      "show_scene",
+      { description: "Echoes its arguments.", inputSchema: fromJsonSchema(SHOW_SCENE as never) },
+      echo,
+    );
+    server.registerTool(
+      "now_playing",
+      { description: "Echoes its arguments.", inputSchema: fromJsonSchema(NOW_PLAYING as never) },
+      echo,
+    );
+    server.registerTool(
+      "recursive",
+      { description: "Echoes its arguments.", inputSchema: fromJsonSchema(RECURSIVE as never) },
+      echo,
     );
     server.registerTool(
       "stats",

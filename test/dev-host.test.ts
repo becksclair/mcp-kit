@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from "jose";
 import { startDevHost } from "../src/dev-host/index.ts";
+import { flattenProperty } from "../src/dev-host/page/schema.ts";
 import type { DevHost } from "../src/dev-host/index.ts";
 import { startFixture } from "./fixtures/dev-host/spawn.ts";
 import type { Fixture } from "./fixtures/dev-host/spawn.ts";
@@ -178,5 +179,50 @@ describe("dev host", () => {
         ],
       }),
     ).rejects.toThrow(/duplicated/);
+  });
+});
+
+describe("tool form schema flattening", () => {
+  const root = {
+    $defs: {
+      Target: { enum: ["a", "b"], type: "string" },
+      A: { $ref: "#/$defs/B" },
+      B: { $ref: "#/$defs/A" },
+      "with/slash": { type: "integer" },
+    },
+    definitions: { Legacy: { type: "boolean" } },
+  };
+
+  test("follows local refs and keeps sibling keywords", () => {
+    expect(flattenProperty(root, { $ref: "#/$defs/Target", description: "where" })).toEqual({
+      enum: ["a", "b"],
+      type: "string",
+      description: "where",
+    });
+    expect(flattenProperty(root, { $ref: "#/definitions/Legacy" })).toEqual({ type: "boolean" });
+    expect(flattenProperty(root, { $ref: "#/$defs/with~1slash" })).toEqual({ type: "integer" });
+  });
+
+  test("reads [X, null] unions and nullable types as an optional X", () => {
+    expect(
+      flattenProperty(root, { anyOf: [{ $ref: "#/$defs/Target" }, { type: "null" }] }),
+    ).toMatchObject({
+      enum: ["a", "b"],
+      nullable: true,
+    });
+    expect(flattenProperty(root, { oneOf: [{ type: "null" }, { type: "string" }] })).toMatchObject({
+      type: "string",
+      nullable: true,
+    });
+    expect(flattenProperty(root, { type: ["integer", "null"] })).toMatchObject({ nullable: true });
+  });
+
+  test("gives up on cycles, remote or missing refs and real unions", () => {
+    expect(flattenProperty(root, { $ref: "#/$defs/A" })).toBeUndefined();
+    expect(flattenProperty(root, { $ref: "https://example.com/schema.json" })).toBeUndefined();
+    expect(flattenProperty(root, { $ref: "#/$defs/Missing" })).toBeUndefined();
+    expect(
+      flattenProperty(root, { anyOf: [{ type: "string" }, { type: "integer" }] }),
+    ).toBeUndefined();
   });
 });

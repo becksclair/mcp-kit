@@ -5,6 +5,8 @@
 // origin and speak either MCP Apps (`ui/*`, driven by AppBridge) or the `window.openai` shim.
 
 import { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";
+import { flattenProperty } from "./schema.ts";
+import type { JsonSchema } from "./schema.ts";
 
 type Json = Record<string, unknown>;
 type Theme = "light" | "dark";
@@ -20,18 +22,6 @@ interface Tool {
   description?: string;
   inputSchema?: JsonSchema;
   _meta?: Json;
-}
-
-interface JsonSchema {
-  type?: string | string[];
-  properties?: Record<string, JsonSchema>;
-  required?: string[];
-  enum?: unknown[];
-  description?: string;
-  title?: string;
-  default?: unknown;
-  minimum?: number;
-  maximum?: number;
 }
 
 type Scenario =
@@ -717,7 +707,11 @@ function renderFields(tool: Tool, values: Json): void {
     ui.toolFields.append(none);
   }
 
-  for (const [name, property] of properties) {
+  for (const [name, declared] of properties) {
+    const property = flattenProperty(schema, declared) ?? {
+      title: declared.title,
+      description: declared.description,
+    };
     const id = `field-${name}`;
     const type = schemaType(property);
     const value = values[name] ?? property.default;
@@ -765,6 +759,7 @@ function renderFields(tool: Tool, values: Json): void {
     input.id = id;
     input.name = name;
     input.dataset.kind = property.enum ? "enum" : (type ?? "json");
+    if (property.nullable) input.dataset.nullable = "true";
     if (required.has(name)) input.setAttribute("aria-required", "true");
     if (input instanceof HTMLInputElement && input.type === "checkbox")
       wrapper.append(input, " ", title);
@@ -799,6 +794,12 @@ function collectArgs(): { args: Json; invalid?: HTMLElement; message?: string } 
     }
 
     if (raw === "") {
+      // A required nullable field left empty sends null; an optional one is omitted.
+      if (required.has(element.name) && element.dataset.nullable) {
+        args[element.name] = null;
+        continue;
+      }
+
       if (required.has(element.name)) {
         element.setAttribute("aria-invalid", "true");
 
