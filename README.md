@@ -6,15 +6,16 @@ Every module is opt-in—import only what your server needs, with zero native SQ
 
 ## Subpath exports
 
-| Import path                        | Purpose                                                                                                                                                                                                                                                             |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@heliasar/mcp-kit`                | Re-exports all runtime modules below                                                                                                                                                                                                                                |
-| `@heliasar/mcp-kit/http`           | Express 5 + stateless `NodeStreamableHTTPServerTransport`, host validation, security headers, concurrency cap, structured access logs, `/healthz`, `/logo.png`, `SIGINT`/`SIGTERM` drain                                                                            |
-| `@heliasar/mcp-kit/auth`           | Embedded single-owner OAuth 2.1 (`OAuthGrantsStore` on `node:sqlite`, SHA-256 secret hashing, RFC 9700 replay revocation, RFC 8414/9728/7591/9207), external-issuer JWT verification (`jose`), static API keys, and strict `InvalidToken`-only verifier composition |
-| `@heliasar/mcp-kit/headless-auth`  | Hardened loopback OAuth 2.1 + DCR + PKCE S256 minting and atomic `0o600` OAuth bundle writer                                                                                                                                                                        |
-| `@heliasar/mcp-kit/widget`         | Stale entry-asset remapping (`currentEntryAssetFor`), dual `ui` / `openai/widget*` CSP metadata, and cross-origin static asset serving                                                                                                                              |
-| `@heliasar/mcp-kit/events`         | `2026-07-28` MCP Events JSON-RPC handler (`server/discover`, `events/list`, `events/subscribe`, `events/unsubscribe`) and HMAC-SHA256 webhook verification echo                                                                                                     |
-| `@heliasar/mcp-kit/oxlint-spacing` | Shared Oxlint JS plugin for semantic spacing (`spacing/guard-gap`, `spacing/assertion-gap`, `spacing/jsx-region-spacing`)                                                                                                                                           |
+| Import path                        | Purpose                                                                                                                                                                                                                                                                                        |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@heliasar/mcp-kit`                | Re-exports all runtime modules below                                                                                                                                                                                                                                                           |
+| `@heliasar/mcp-kit/http`           | Express 5 + stateless `NodeStreamableHTTPServerTransport`, host validation, security headers, concurrency cap, structured access logs, `/healthz`, `/logo.png`, `SIGINT`/`SIGTERM` drain                                                                                                       |
+| `@heliasar/mcp-kit/auth`           | Embedded single-owner OAuth 2.1 (`OAuthGrantsStore` on `node:sqlite`, SHA-256 secret hashing, RFC 9700 replay revocation, RFC 8414/9728/7591/9207), external-issuer JWT verification (`jose`), static API keys, and strict `InvalidToken`-only verifier composition                            |
+| `@heliasar/mcp-kit/headless-auth`  | Hardened loopback OAuth 2.1 + DCR + PKCE S256 minting and atomic `0o600` OAuth bundle writer                                                                                                                                                                                                   |
+| `@heliasar/mcp-kit/widget`         | Stale entry-asset remapping (`currentEntryAssetFor`), dual `ui` / `openai/widget*` CSP metadata, and cross-origin static asset serving                                                                                                                                                         |
+| `@heliasar/mcp-kit/events`         | `2026-07-28` MCP Events JSON-RPC handler (`server/discover`, `events/list`, `events/subscribe`, `events/unsubscribe`) and HMAC-SHA256 webhook verification echo                                                                                                                                |
+| `@heliasar/mcp-kit/oxlint-spacing` | Shared Oxlint JS plugin for semantic spacing (`spacing/guard-gap`, `spacing/assertion-gap`, `spacing/jsx-region-spacing`)                                                                                                                                                                      |
+| `@heliasar/mcp-kit/dev-host`       | Development only, Bun only: loopback MCP host that signs per-call JWTs from an ephemeral Ed25519 JWKS and previews `ui://` widgets in MCP Apps and `window.openai` dialects. Shipped as source; not re-exported from the root. See [section 5](#5-preview-widgets-with-the-loopback-dev-host). |
 
 ## Setup
 
@@ -172,3 +173,97 @@ curl -sS http://127.0.0.1:8787/mcp -H 'Accept: application/json, text/event-stre
 ```
 
 In a rendering host, Tab to **Show more** and press Enter. It should become **Show less** and keep focus.
+
+### 5. Preview widgets with the loopback dev host
+
+`@heliasar/mcp-kit/dev-host` runs a local MCP host in your browser. It calls your connector over Streamable HTTP and signs every request with a fresh JWT, so the connector runs its real verifier instead of a bypass. It renders `ui://` resources in a sandbox on a second loopback origin with the declared CSP applied.
+
+It is Bun-only development tooling, shipped as TypeScript source. It works from a commit pin installed with `bun install --frozen-lockfile --ignore-scripts`, without `dist` or `prepare`. Production code never imports it, and the package root does not re-export it. Add the kit and the two optional peers as development dependencies:
+
+```json
+{
+  "devDependencies": {
+    "@heliasar/mcp-kit": "github:becksclair/mcp-kit#<full-commit-sha>",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@modelcontextprotocol/client": "2.4.0"
+  }
+}
+```
+
+Consumers that install only the kit for production get neither peer.
+
+Start the host before the connector. Hand the connector `host.jwksUrl`, then point the host at the MCP URL the connector prints. Save this as `dev-host.ts`, replace the `connector` command, and run `bun dev-host.ts`:
+
+```ts
+import { watch } from "node:fs";
+import { startDevHost } from "@heliasar/mcp-kit/dev-host";
+
+const connector = ["./target/debug/my-connector"]; // Prints its MCP URL on the first stdout line
+
+const host = await startDevHost({
+  issuer: "https://issuer.example.test", // The exact `iss` your connector expects
+  subject: "dev-user", // The exact `sub`
+  scopes: ["read", "write"], // All start checked; uncheck one in the page to test a refusal
+  scenarios: [
+    { id: "sample", label: "Sample", tool: "example", args: { query: "hello" } },
+    { id: "empty", uri: "ui://example/widget.html", result: { structuredContent: { items: [] } } },
+  ],
+});
+
+const child = Bun.spawn(connector, {
+  env: { ...process.env, MCP_DEV_JWKS_URL: host.jwksUrl }, // http://127.0.0.1:<port>/keys
+  stdout: "pipe",
+  stderr: "inherit",
+});
+const stdout = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+let output = "";
+while (!output.includes("\n")) {
+  const { value, done } = await stdout.read();
+  if (done) throw new Error("connector exited before printing its MCP URL");
+  output += value;
+}
+const mcpUrl = output.slice(0, output.indexOf("\n")).trim();
+// Keep draining stdout so a chatty connector never blocks on a full pipe.
+void (async () => {
+  for (let next = await stdout.read(); !next.done; next = await stdout.read())
+    process.stdout.write(next.value);
+})();
+
+try {
+  await host.connect(mcpUrl); // Used byte for byte as each token's `aud`
+  console.log(`Dev host: ${host.url}`);
+
+  // After a widget rebuild, open pages re-read the resource and replay the last result.
+  // No tool runs again.
+  watch("./widget/dist", { recursive: true }, () => host.reload());
+  await child.exited;
+} finally {
+  child.kill();
+  await host.close();
+}
+```
+
+To try it from this repository, run `bun test/fixtures/dev-host/dev.ts`. It starts a synthetic connector built on `createMcpHttpApp` with `mode: "external-jwt"`.
+
+Each call is signed with `alg` `EdDSA` and the JWKS `kid`. It carries `iss` and `sub` from the options, `aud` set to the `connect()` URL, a 60-second `exp`, a fresh `jti`, and a space-separated `scope` built from the scopes checked in the page. Each scope selection gets its own MCP session. A refused call shows the HTTP status, the `WWW-Authenticate` error and the scope that was sent. The host binds only `127.0.0.1` and reads no environment variables. It accepts only `http` loopback connector URLs. It rejects requests with a foreign `Origin`, cross-site fetch metadata or an unexpected `Host` header, and tokens never reach the browser. If the connector restarts on a new port, call `host.connect(newUrl)` again; open pages remount without calling a tool.
+
+Deep links:
+
+| Query                                                            | Effect                                                              |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `?scenario=<id>`                                                 | Runs a scenario: a saved tool call, or a canned result with no call |
+| `?tool=<name>`                                                   | Opens the tool form without calling the tool                        |
+| `theme=light\|dark`, `width=480`, `mode=inline\|fullscreen\|pip` | Host context the widget receives                                    |
+| `dialect=apps\|openai`                                           | MCP Apps `ui/*` bridge, or the `window.openai` shim                 |
+
+In the `openai` dialect, `window.openai` exists before any widget script runs. Tool data arrives through its globals and `openai:set_globals`, never through `ui/notifications/tool-result`. The MCP Apps handshake still works, so a widget that sends `ui/initialize` and size changes is not double-fed. The bridge log labels each entry `apps`, `openai`, `mcp` or `sandbox`.
+
+For automation, wait until `html[data-harness-state]` leaves `loading`. It ends at `ready` or `error`, and the error text is in `#harness-error`. CSP violations and uncaught widget errors set `error`, even after `ready`. The widget renders inside `#stage`, two frames deep:
+
+```ts
+await page.goto(`${host.url}?scenario=sample&dialect=openai`);
+await page.waitForFunction(() => document.documentElement.dataset.harnessState !== "loading");
+const widget = page.frameLocator("#stage iframe").frameLocator("iframe");
+```
+
+The dev host adapts the sandbox proxy, transport and page structure of the MIT-licensed [DevSpace widget host](https://github.com/becksclair/devspace) (see `src/dev-host/LICENSE.devspace`).

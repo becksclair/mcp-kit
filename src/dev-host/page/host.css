@@ -299,10 +299,11 @@ textarea {
 
 .stage {
   margin-top: 12px;
+  padding: 4px;
+  overflow-x: auto;
 }
 
 .frame-host {
-  max-width: 100%;
   background: var(--bubble);
   outline: 1px dashed var(--border);
   outline-offset: 3px;
@@ -355,7 +356,7 @@ textarea {
   color: var(--muted);
 }
 
-.panels details {
+.panels > details {
   margin-bottom: 12px;
   padding: 8px 12px;
   border: 1px solid var(--border);
@@ -363,7 +364,7 @@ textarea {
   background: var(--panel);
 }
 
-.panels summary {
+.panels > details > summary {
   cursor: pointer;
   font-weight: 600;
 }
@@ -413,4 +414,20 @@ textarea {
   margin-bottom: 4px;
   color: var(--danger);
   font-size: 12px;
+}
+
+#log details {
+  display: inline;
+  margin-left: 6px;
+}
+
+#log details summary {
+  display: inline;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+#log details[open] {
+  display: block;
+  margin-left: 0;
 }
