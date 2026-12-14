@@ -41,6 +41,8 @@
     <p id="note"></p>
     <p id="status"></p>
     <button id="bump" type="button">Bump from widget</button>
+    <button id="fail" type="button">Failing call</button>
+    <button id="plain" type="button">Call without widget</button>
     <script type="module">
       const openai = window.openai;
       const status = document.getElementById("status");
@@ -127,6 +129,21 @@
           status.textContent = `bump failed: ${error.message}`;
         }
       });
+
+      // Calls whose results must not become the host's replayed result; they do not render.
+      const call = (name) =>
+        openai?.callTool
+          ? openai.callTool(name, {})
+          : request("tools/call", { name, arguments: {} });
+      for (const [id, name] of [
+        ["fail", "fail_counter"],
+        ["plain", "plain_note"],
+      ]) {
+        document.getElementById(id).addEventListener("click", async () => {
+          await call(name).catch(() => {});
+          status.textContent = `${id} done`;
+        });
+      }
     </script>
   </body>
 </html>

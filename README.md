@@ -258,6 +258,8 @@ To try it from this repository, run `bun test/fixtures/dev-host/dev.ts`. It star
 
 Each call is signed with `alg` `EdDSA` and the JWKS `kid`. It carries `iss` and `sub` from the options, `aud` set to the `connect()` URL, a 60-second `exp`, a fresh `jti`, and a space-separated `scope` built from the scopes checked in the page. Each scope selection gets its own MCP session. A refused call shows the HTTP status, the `WWW-Authenticate` error and the scope that was sent. The host binds only `127.0.0.1` and reads no environment variables. It accepts only `http` loopback connector URLs. It rejects requests with a foreign `Origin`, cross-site fetch metadata or an unexpected `Host` header, and tokens never reach the browser. If the connector restarts on a new port, call `host.connect(newUrl)` again; open pages remount without calling a tool.
 
+Remounts and **Replay result** use the latest result the widget rendered: a successful call the widget makes to a tool that declares the same `ui://` resource replaces the scenario's result. Real hosts re-deliver the original tool output when they re-render a widget and expect widgets to persist their own state; the dev host replays the latest result so an edit keeps you on the state you were looking at. Re-select the scenario to get the original result back.
+
 Deep links:
 
 | Query                                                            | Effect                                                              |
