@@ -1,5 +1,5 @@
 import { McpRequestError, McpSession, McpTimeoutError } from "./client.js";
-import { createSigningKey } from "./keys.js";
+import { createSigningKey } from "./keys.mjs";
 import { sandboxProxyHtml } from "./sandbox.js";
 
 /** A saved tool call, or a canned result rendered with a resource and no tool call. */
@@ -150,7 +150,7 @@ export async function startDevHost(options: DevHostOptions): Promise<DevHost> {
 
   const scopes = [...new Set(options.scopes)];
   const scenarios = options.scenarios ?? [];
-  const key = await createSigningKey(options.issuer, options.subject);
+  const key = createSigningKey({ issuer: options.issuer, subject: options.subject });
   const page = await buildPage();
   const [html, css] = await Promise.all([
     Bun.file(new URL("index.html", PAGE_DIR)).text(),
