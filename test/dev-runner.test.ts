@@ -504,4 +504,52 @@ await runDev({
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("treats a connector killed by SIGINT as a clean exit (0)", async () => {
+    const dir = makeTempDir("mcp-kit-sigint-child-");
+    const sigintServer = join(dir, "sigint-server.ts");
+
+    writeFileSync(
+      sigintServer,
+      `import { createServer } from "node:http";
+import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import { createMcpHttpApp } from ${JSON.stringify(resolve(import.meta.dirname, "../src/http.ts"))};
+const http = createServer();
+await new Promise((r) => http.listen(0, "127.0.0.1", r));
+const base = "http://127.0.0.1:" + (http.address() as { port: number }).port;
+const runtime = createMcpHttpApp({
+  serviceName: "Sigint fixture",
+  version: "0.0.0",
+  publicBaseUrl: base,
+  auth: { mode: "external-jwt", issuer: ${JSON.stringify(ISSUER)}, jwksUri: process.env.MCP_DEV_JWKS_URL! },
+  createServer: () => {
+    const server = new McpServer({ name: "sigint-fixture", version: "0.0.0" });
+    server.registerTool("ping", { description: "Ping", inputSchema: z.object({}) }, async () => ({
+      content: [{ type: "text", text: "pong" }],
+    }));
+    return server;
+  },
+});
+http.on("request", runtime.app);
+console.log(base + "/mcp");
+setTimeout(() => process.kill(process.pid, "SIGINT"), 150);
+`,
+    );
+
+    const runner = await startDevRunner({
+      issuer: ISSUER,
+      subject: "dev-user",
+      scopes: [],
+      server: { command: [process.execPath, sigintServer], env: { PATH: process.env.PATH } },
+      open: false,
+    });
+
+    try {
+      expect(await runner.exited).toBe(0);
+    } finally {
+      await runner.stop(0);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

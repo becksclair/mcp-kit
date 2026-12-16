@@ -22,7 +22,10 @@ export interface DevCommand {
 export type DevCommandInput = readonly [string, ...string[]] | DevCommand;
 
 export interface DevWidgetOptions {
-  /** Directory watched recursively for widget edits. */
+  /**
+   * Source directory watched recursively for widget edits. Keep build outputs outside this
+   * directory so rebuilds do not retrigger the watcher.
+   */
   dir: string;
   /** Rebuild command run on changes. Output goes to stderr. */
   build: DevCommandInput;
@@ -478,8 +481,8 @@ export async function startDevRunner(options: DevRunnerOptions): Promise<DevRunn
       if (stopping) return;
 
       logDev(`server exited (${signal ?? code ?? "unknown"})`);
-      // A terminal Ctrl-C reaches the server too, and it exits 0 only after a signal.
-      void shutdown(code === 0 ? 0 : 1);
+      // A terminal Ctrl-C reaches the connector too; treat either exit 0 or SIGINT/SIGHUP as clean.
+      void shutdown(code === 0 || signal === "SIGINT" || signal === "SIGHUP" ? 0 : 1);
     });
 
     checkStopping();
@@ -514,6 +517,13 @@ export async function startDevRunner(options: DevRunnerOptions): Promise<DevRunn
             }
           });
         }, debounceMs);
+      });
+
+      watcher.on("error", (error) => {
+        if (stopping) return;
+
+        logDev(`widget watcher error: ${error.message}`);
+        void shutdown(1);
       });
 
       defer(async () => {
