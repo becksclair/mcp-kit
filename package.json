@@ -1,6 +1,6 @@
 {
   "name": "@heliasar/mcp-kit",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Composable TypeScript building blocks for remote and local MCP servers: OAuth 2.1, external JWT verification, static API keys, headless auth, stateless HTTP transport, widgets, events, and shared oxlint spacing rules.",
   "license": "MIT",
   "repository": {
@@ -10,6 +10,7 @@
   "files": [
     "dist",
     "src/dev-host",
+    "src/plugin",
     "oxlint",
     "README.md",
     "LICENSE"
@@ -44,19 +45,27 @@
     "./dev-host": {
       "types": "./src/dev-host/index.ts",
       "import": "./src/dev-host/index.ts"
+    },
+    "./dev-jwks": {
+      "types": "./src/dev-host/keys.d.mts",
+      "import": "./src/dev-host/keys.mjs"
+    },
+    "./plugin": {
+      "types": "./src/plugin/index.ts",
+      "import": "./src/plugin/index.ts"
     }
   },
   "scripts": {
     "prepare": "tsc -p tsconfig.build.json",
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p src/dev-host && tsc --noEmit -p src/dev-host/page",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p src/dev-host && tsc --noEmit -p src/dev-host/page && tsc --noEmit -p src/plugin",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "fmt": "oxlint --fix && oxfmt --write",
     "fmt:check": "oxfmt --check",
     "test": "tsx --test --test-concurrency=6 'src/**/*.test.ts' 'oxlint/**/*.test.mjs'",
-    "verify": "bun run fmt:check && bun run lint && bun run typecheck && bun run build && bun run test && node --test test/package.test.mjs && bun run test:host",
-    "test:host": "bun test test/dev-host.test.ts",
+    "verify": "bun run fmt:check && bun run lint && bun run typecheck && bun run build && bun run test && node --test test/package.test.mjs test/dev-jwks.test.mjs && bun run test:host",
+    "test:host": "bun test test/dev-host.test.ts test/dev-runner.test.ts test/plugin.test.ts",
     "test:browser": "bun test --timeout 60000 test/dev-host.browser.test.ts"
   },
   "dependencies": {

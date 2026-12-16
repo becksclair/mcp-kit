@@ -17,5 +17,5 @@
     "skipLibCheck": true
   },
   "include": ["src"],
-  "exclude": ["src/dev-host"]
+  "exclude": ["src/dev-host", "src/plugin"]
 }

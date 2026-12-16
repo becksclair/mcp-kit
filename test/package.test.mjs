@@ -23,21 +23,31 @@ test("the toolkit uses built-in SQLite without a native driver or ORM", () => {
   }
 });
 
-// `./dev-host` is the only source-shipped entry: Bun-only development tooling that the root must
-// not re-export, so production imports of the root never load it or its optional peers.
-const NOT_MIRRORED = new Set(["./oxlint-spacing", "./dev-host"]);
+// Dev-only source entries stay outside `dist/` and the root export so production imports never
+// load Bun-only development tooling or its optional peers.
+const SOURCE_DEV_ENTRIES = ["./dev-host", "./dev-jwks", "./plugin"];
+const NOT_MIRRORED = new Set(["./oxlint-spacing", ...SOURCE_DEV_ENTRIES]);
 
-test("only the dev host is shipped as source, outside the root and production dependencies", () => {
+test("only dev tooling entries are shipped as source, outside the root and production dependencies", () => {
   const sourceEntries = Object.entries(manifest.exports)
     .filter(([, entry]) => typeof entry === "object" && !entry.import.startsWith("./dist/"))
     .map(([path]) => path);
 
-  assert.deepEqual(sourceEntries, ["./dev-host"]);
+  assert.deepEqual(sourceEntries, SOURCE_DEV_ENTRIES);
   assert.deepEqual(manifest.exports["./dev-host"], {
     types: "./src/dev-host/index.ts",
     import: "./src/dev-host/index.ts",
   });
+  assert.deepEqual(manifest.exports["./dev-jwks"], {
+    types: "./src/dev-host/keys.d.mts",
+    import: "./src/dev-host/keys.mjs",
+  });
+  assert.deepEqual(manifest.exports["./plugin"], {
+    types: "./src/plugin/index.ts",
+    import: "./src/plugin/index.ts",
+  });
   assert.ok(manifest.files.includes("src/dev-host"));
+  assert.ok(manifest.files.includes("src/plugin"));
 
   for (const peer of ["@modelcontextprotocol/ext-apps", "@modelcontextprotocol/client"]) {
     assert.equal(manifest.dependencies[peer], undefined, `${peer} must stay out of dependencies`);
@@ -61,7 +71,11 @@ test("built production modules never import the dev host or its peers", async ()
   for (const file of files.filter((name) => name.endsWith(".js"))) {
     const source = readFileSync(new URL(`../dist/${file}`, import.meta.url), "utf8");
 
-    assert.doesNotMatch(source, /dev-host|ext-apps|@modelcontextprotocol\/client/, file);
+    assert.doesNotMatch(
+      source,
+      /dev-host|src\/plugin|ext-apps|@modelcontextprotocol\/client/,
+      file,
+    );
   }
 });
 

@@ -91,7 +91,7 @@ export class McpSession {
 
   constructor(
     private readonly endpoint: URL,
-    private readonly sign: () => Promise<string>,
+    private readonly sign: () => string | Promise<string>,
     private readonly timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   ) {}
 
