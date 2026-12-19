@@ -417,4 +417,23 @@ test("explicit --marketplace-dir --push refuses unrelated unpushed commits and s
 
   await expect(publishMarketplace({ ...options, push: true })).rejects.toThrow(/stale/);
   expect(git(marketplaceDir, "status", "--porcelain")).toBe("");
+
+  // Merge commit introducing an unrelated file must also be rejected.
+  git(marketplaceDir, "pull", "--ff-only", "-q", "origin", "main");
+  git(marketplaceDir, "checkout", "-qb", "side");
+  put(marketplaceDir, "merged-unrelated.txt", "sneaky");
+  git(marketplaceDir, "add", "merged-unrelated.txt");
+  git(marketplaceDir, "commit", "-qm", "side commit");
+  git(marketplaceDir, "checkout", "-q", "main");
+  git(marketplaceDir, "merge", "--no-ff", "-qm", "merge side", "side");
+
+  await expect(publishMarketplace({ ...options, push: true })).rejects.toThrow(/unrelated/);
+
+  // Pushing to a brand-new remote branch works when the branch does not exist yet.
+  git(marketplaceDir, "reset", "--hard", "origin/main");
+  await publishMarketplace({ ...options, branch: "preview", push: true });
+
+  expect(git(remote, "rev-parse", "refs/heads/preview")).toBe(
+    git(marketplaceDir, "rev-parse", "HEAD"),
+  );
 });

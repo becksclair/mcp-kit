@@ -249,6 +249,9 @@ function commitAndPush(
 }
 
 function assertSafeExplicitPush(root: string, branch: string, pluginPrefix: string) {
+  const remoteRef = git(root, "ls-remote", "--heads", "--", "origin", "refs/heads/" + branch);
+  if (!remoteRef) return;
+
   git(root, "fetch", "--no-tags", "--", "origin", branch);
   const behind = git(root, "rev-list", "--count", "HEAD..FETCH_HEAD");
 
@@ -261,13 +264,42 @@ function assertSafeExplicitPush(root: string, branch: string, pluginPrefix: stri
   const aheadRaw = git(root, "rev-list", "FETCH_HEAD..HEAD");
   if (!aheadRaw) return;
 
+  const isAllowedPath = (file: string) =>
+    file === catalogPath || file === "README.md" || file.startsWith(pluginPrefix + "/");
+  const cumulative = git(
+    root,
+    "-c",
+    "core.quotepath=false",
+    "diff",
+    "--name-only",
+    "-z",
+    "FETCH_HEAD..HEAD",
+  )
+    .split("\0")
+    .filter(Boolean);
+
+  assert(
+    cumulative.every(isAllowedPath),
+    "Refusing to push --marketplace-dir with unrelated unpushed commits",
+  );
+
   for (const commit of aheadRaw.split("\n").filter(Boolean)) {
-    const changed = git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", commit)
-      .split("\n")
+    const changed = git(
+      root,
+      "-c",
+      "core.quotepath=false",
+      "diff-tree",
+      "-m",
+      "--no-commit-id",
+      "--name-only",
+      "-r",
+      "--root",
+      "-z",
+      commit,
+    )
+      .split("\0")
       .filter(Boolean);
-    const allowed = changed.every(
-      (file) => file === catalogPath || file === "README.md" || file.startsWith(pluginPrefix + "/"),
-    );
+    const allowed = changed.length > 0 && changed.every(isAllowedPath);
 
     assert(
       allowed,
