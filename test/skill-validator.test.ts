@@ -42,6 +42,8 @@ test("checks inline, fenced and enveloped references without Markdown false posi
   });
   check("### Example response" + block('{"items":[]}'));
   check("```ts\nDone\nconst x = helper({ a: 1 });\n```");
+  check('Serialize with `JSON.stringify({ "ok": true })` or JSON.stringify({ "ok": true }).');
+  check("Plain prose mentioning send without invoking the tool does not require confirmation.");
   for (const text of [
     "`bogus_tool`",
     "`missing_tool()`",
@@ -77,8 +79,13 @@ test("requires scopes, safety guidance and private-data hygiene", () => {
     check("ok", { oauth: { defaultScopes: ["read", "write"], baseScopes: [] } }),
   ).toThrow(/base scope/);
 
-  for (const name of ["send", "delete_item"])
+  for (const name of ["send", "delete_item"]) {
     expect(() => check("`" + name + "`")).toThrow(/confirmation/);
+    expect(() => check("Ask the reader to confirm your email, then call `" + name + "`.")).toThrow(
+      /confirmation/,
+    );
+  }
+  check("Always ask for explicit user confirmation before calling `send`.");
   for (const secret of [
     "vesper",
     "test.heliasar.com",

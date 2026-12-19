@@ -141,6 +141,7 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
   const updates = new Map<string, Buffer | null>();
   const paths = [prefix, catalogPath, "README.md"];
   const readme = readFileSync(regularPath(root, "README.md"));
+  const nextCategory = opts.category ?? bundle.category ?? existing?.category ?? "Productivity";
   if (existing && previous !== undefined) {
     validateVersion(previous, true);
     const catalogDigest = existing.provenance?.contentDigest;
@@ -149,15 +150,17 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
       const catalogMatches = catalogDigest === bundle.contentDigest;
       const legacyConsistent =
         !catalogDigest && diskDigest === bundle.contentDigest && diskVersion === previous;
+      const categoryMatches = existing.category === nextCategory;
       if (
         (catalogMatches || legacyConsistent) &&
         diskDigest === bundle.contentDigest &&
-        diskVersion === previous
+        diskVersion === previous &&
+        categoryMatches
       ) {
         return { version: previous, updates, paths, changes: [] };
       }
 
-      if (catalogMatches) {
+      if (catalogMatches || legacyConsistent) {
         version = previous;
       } else {
         version = nextPatch(previous, opts.allowPrerelease === true);
@@ -171,7 +174,7 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
     version,
     source: { ...existing?.source, source: "local", path: "./" + prefix },
     policy: existing?.policy ?? { installation: "AVAILABLE", authentication: "ON_INSTALL" },
-    category: opts.category ?? bundle.category ?? existing?.category ?? "Productivity",
+    category: nextCategory,
     provenance: {
       contentDigest: bundle.contentDigest,
       sourceRepo: opts.sourceRepo,
@@ -224,6 +227,8 @@ function commitAndPush(
       "-c",
       "user.email=" +
         (process.env.GIT_AUTHOR_EMAIL || "41898282+github-actions[bot]@users.noreply.github.com"),
+      "-c",
+      "commit.gpgsign=false",
       "commit",
       "--only",
       "-m",

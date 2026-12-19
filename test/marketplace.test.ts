@@ -347,6 +347,14 @@ test("preserves existing catalog category, repairs partial disk drift, and recov
   expect(recovered.version).toBe("1.2.5");
   expect(entry().version).toBe("1.2.5");
   expect(entry().provenance?.contentDigest).toBe(recovered.contentDigest);
+
+  // Explicit category update on an unchanged bundle updates the catalog without bumping version.
+  const recategorized = await publishMarketplace({ ...options, category: "Communication" });
+
+  expect(recategorized.version).toBe("1.2.5");
+  expect(recategorized.changes).toEqual(["M " + catalog]);
+  expect(entry().category).toBe("Communication");
+  expect(entry().version).toBe("1.2.5");
 });
 
 test("retryable push rejection is retried only in a disposable clone", async () => {

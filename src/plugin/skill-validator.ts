@@ -24,6 +24,8 @@ const privatePatterns = [
   /-----BEGIN [^\n]*PRIVATE KEY-----/,
 ];
 const SNAKE_TOOL_PATTERN = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
+const CONFIRMATION_GUIDANCE =
+  /\b(?:(?:ask|get|obtain|require|wait\s+for|explicit)\b[^.\n]{0,40}\b(?:confirmation|approval)|(?:confirm|approve)\b[^.,;\n]{0,40}\b(?:with\s+(?:the\s+)?user|before\s+(?:execut|send|delet|replac|mov|mutat|call|run|apply|proceed|writ)|prior\s+to|then\s+execut)|preview\b[^.,;\n]{0,40}\b(?:before\s+(?:execut|send|delet|replac|mov|mutat|call|run|apply|proceed|writ)|confirm\s+with\s+(?:the\s+)?user))/i;
 
 function validateInput(schema: Schema, value: unknown, label: string) {
   if (typeof schema.safeParse === "function") {
@@ -179,12 +181,15 @@ export function validateSkillContracts(options: SkillValidationOptions): void {
 
       if (!trimmed.includes(".")) checkSnakeOrKnown(trimmed);
     }
-    for (const [, name, json] of prose.matchAll(
-      /\b([a-zA-Z][\w-]*)\s*\(\s*(\{(?:[^"]|"(?:[^"\\]|\\.)*")*?\})\s*\)/g,
+    const plainProse = prose.replace(/`[^`\n]+`/g, " ");
+    for (const [, name, json] of plainProse.matchAll(
+      /(?<![A-Za-z0-9_$.])([a-zA-Z][\w-]*)\s*\(\s*(\{(?:[^"]|"(?:[^"\\]|\\.)*")*?\})\s*\)/g,
     )) {
       example(name!, parseJsonExample(json!, `${path}: ${name}`));
     }
-    for (const [name] of text.matchAll(/\b[\w-]+\b/g)) {
+    for (const [name] of plainProse.matchAll(
+      /(?<![A-Za-z0-9_$.])[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g,
+    )) {
       const tool = tools.get(name);
       if (tool) used.add(tool);
     }
@@ -197,7 +202,7 @@ export function validateSkillContracts(options: SkillValidationOptions): void {
     for (const tool of used) {
       if (tool.destructive || tool.requiresConfirmation) {
         assert(
-          /\b(?:confirm(?:ation|ed)?|approval|approve|preview\b[^.\n]*\bbefore)\b/i.test(text),
+          CONFIRMATION_GUIDANCE.test(text),
           `${path}: document confirmation before executing ${tool.name}`,
         );
       }

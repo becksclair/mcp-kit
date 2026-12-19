@@ -11,13 +11,13 @@ on:
       category: { type: string }
       guard_paths:
         type: string
-        default: "plugin.json mcp.json skills assets scripts package.json bun.lock"
+        default: "plugin.json mcp.json .mcp.json .codex-plugin .cursor-plugin .claude-plugin skills commands rules assets scripts package.json bun.lock"
       bun_version: { type: string, default: "1.4.5" }
       runner: { type: string, default: "ubuntu-24.04-arm" }
       environment: { type: string, default: "marketplace-publish" }
       marketplace_repo: { type: string, default: "becksclair/heliasar-marketplace" }
       marketplace_branch: { type: string, default: "main" }
-      kit_ref: { type: string, default: "main" }
+      kit_ref: { type: string, required: true }
     secrets:
       HELIASAR_MARKETPLACE_DEPLOY_KEY: { required: true }
 
@@ -25,54 +25,155 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  pack:
     if: >-
       (github.event_name != 'release' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'release' && github.event.action == 'published' &&
       !github.event.release.prerelease && !github.event.release.draft)
     runs-on: ${{ inputs.runner }}
-    environment: ${{ inputs.environment }}
     timeout-minutes: 15
-    concurrency:
-      group: marketplace-${{ github.repository }}
-      cancel-in-progress: false
-    env:
-      CONFIG: ${{ inputs.config }}
-      PACK_COMMAND: ${{ inputs.pack_command }}
+    outputs:
+      skip: ${{ steps.release_guard.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          persist-credentials: false
-      - name: Reject stale releases
-        if: github.event_name == 'release'
+      - name: Guard release against rolling back main
+        id: release_guard
         env:
           GUARD_PATHS: ${{ inputs.guard_paths }}
+          PLUGIN_DIR: ${{ inputs.plugin_dir }}
+          CONFIG: ${{ inputs.config }}
         run: |
+          if [[ "${GITHUB_EVENT_NAME}" != "release" ]]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           read -ra paths <<< "$GUARD_PATHS"
-          git merge-base --is-ancestor HEAD origin/main
-          git diff --exit-code HEAD origin/main -- "${paths[@]}"
+          if [[ -n "$PLUGIN_DIR" ]]; then paths+=("$PLUGIN_DIR"); fi
+          if [[ -n "$CONFIG" ]]; then
+            paths+=("$CONFIG")
+            if [[ -f "$CONFIG" ]]; then
+              cfg_dir="$(node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (typeof c.pluginDir === "string" && c.pluginDir) console.log(c.pluginDir);' "$CONFIG" 2>/dev/null || true)"
+              if [[ -n "$cfg_dir" ]]; then paths+=("$cfg_dir"); fi
+            fi
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "Skipping release publish: release commit is not on main"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git diff --quiet HEAD origin/main -- "${paths[@]}"; then
+            echo "Skipping release publish: newer plugin changes already exist on main"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+      - uses: oven-sh/setup-bun@v2
+        if: steps.release_guard.outputs.skip != 'true'
+        with:
+          bun-version: ${{ inputs.bun_version }}
+      - name: Set up connector
+        if: steps.release_guard.outputs.skip != 'true' && inputs.setup_command != ''
+        env:
+          SETUP_COMMAND: ${{ inputs.setup_command }}
+        run: bash -eo pipefail -c "$SETUP_COMMAND"
+      - name: Pack and stage bundle without deploy credentials
+        if: steps.release_guard.outputs.skip != 'true'
+        env:
+          CONFIG: ${{ inputs.config }}
+          PACK_COMMAND: ${{ inputs.pack_command }}
+          ARCHIVE: ${{ inputs.archive }}
+          PLUGIN_DIR: ${{ inputs.plugin_dir }}
+          CATEGORY: ${{ inputs.category }}
+        run: |
+          bun -e '
+            import { execSync } from "node:child_process";
+            import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+            import { join, resolve } from "node:path";
+
+            const cfg = process.env.CONFIG ? JSON.parse(readFileSync(process.env.CONFIG, "utf8")) : {};
+            const packCommand = process.env.PACK_COMMAND || cfg.packCommand;
+            if (packCommand) execSync(packCommand, { stdio: "inherit" });
+
+            const archive = process.env.ARCHIVE || (!process.env.PLUGIN_DIR ? cfg.archive : undefined);
+            const pluginDir = process.env.PLUGIN_DIR || (!archive ? cfg.pluginDir || (packCommand ? "." : undefined) : undefined);
+            const stage = join(process.env.RUNNER_TEMP, "staged-bundle");
+            mkdirSync(stage, { recursive: true });
+            const meta = {
+              mode: archive ? "archive" : "plugin-dir",
+              category: process.env.CATEGORY || cfg.category || undefined,
+              allowPrerelease: cfg.allowPrerelease === true,
+            };
+            if (archive) {
+              cpSync(resolve(archive), join(stage, "plugin.tar.gz"));
+            } else if (pluginDir) {
+              const sourceRoot = resolve(pluginDir);
+              cpSync(sourceRoot, join(stage, "plugin-dir"), {
+                recursive: true,
+                filter: (src) => {
+                  const rel = src.slice(sourceRoot.length);
+                  return rel.split(/[\\/]/).every((seg) => seg !== ".git" && seg !== "node_modules");
+                },
+              });
+            } else {
+              throw new Error("Specify archive or plugin_dir");
+            }
+            writeFileSync(join(stage, "meta.json"), JSON.stringify(meta));
+          '
+      - name: Upload staged bundle
+        if: steps.release_guard.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: marketplace-plugin-bundle
+          path: ${{ runner.temp }}/staged-bundle
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    if: needs.pack.outputs.skip != 'true'
+    runs-on: ${{ inputs.runner }}
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 15
+    concurrency:
+      group: marketplace-${{ inputs.marketplace_repo }}-${{ inputs.marketplace_branch }}
+      cancel-in-progress: false
+    steps:
+      - name: Validate pinned kit ref and target repo
+        env:
+          KIT_REF: ${{ inputs.kit_ref }}
+          REPO: ${{ inputs.marketplace_repo }}
+        run: |
+          if [[ ! "$KIT_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "kit_ref must be a full 40-character lowercase commit SHA" >&2
+            exit 1
+          fi
+          if [[ ! "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid marketplace_repo: $REPO" >&2
+            exit 1
+          fi
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ inputs.bun_version }}
-      - name: Check out publisher
+      - name: Download staged bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: marketplace-plugin-bundle
+          path: ${{ runner.temp }}/bundle
+      - name: Check out pinned publisher
         env:
           KIT_REF: ${{ inputs.kit_ref }}
         run: |
           git init "$RUNNER_TEMP/mcp-kit"
           git -C "$RUNNER_TEMP/mcp-kit" fetch --depth 1 -- https://github.com/becksclair/mcp-kit.git "$KIT_REF"
           git -C "$RUNNER_TEMP/mcp-kit" checkout --detach FETCH_HEAD
-      - name: Set up connector
-        if: inputs.setup_command != ''
-        env:
-          SETUP_COMMAND: ${{ inputs.setup_command }}
-        run: bash -eo pipefail -c "$SETUP_COMMAND"
-      - name: Pack before provisioning deploy credentials
-        run: |
-          args=(--pack-only)
-          if [[ -n "$CONFIG" ]]; then args+=(--config "$CONFIG"); fi
-          if [[ -n "$PACK_COMMAND" ]]; then args+=(--pack-command "$PACK_COMMAND"); fi
-          bun "$RUNNER_TEMP/mcp-kit/bin/publish-marketplace.mjs" "${args[@]}"
+          if [[ "$(git -C "$RUNNER_TEMP/mcp-kit" rev-parse HEAD)" != "$KIT_REF" ]]; then
+            echo "Fetched commit does not match kit_ref" >&2
+            exit 1
+          fi
       - name: Configure SSH
         env:
           DEPLOY_KEY: ${{ secrets.HELIASAR_MARKETPLACE_DEPLOY_KEY }}
@@ -84,19 +185,25 @@ jobs:
           echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/ssh/known_hosts"
       - name: Publish
         env:
-          ARCHIVE: ${{ inputs.archive }}
-          PLUGIN_DIR: ${{ inputs.plugin_dir }}
-          CATEGORY: ${{ inputs.category }}
           REPO: ${{ inputs.marketplace_repo }}
           BRANCH: ${{ inputs.marketplace_branch }}
+          CATEGORY_OVERRIDE: ${{ inputs.category }}
         run: |
           export GIT_SSH_COMMAND="ssh -i '$RUNNER_TEMP/ssh/id_ed25519' -o IdentitiesOnly=yes -o UserKnownHostsFile='$RUNNER_TEMP/ssh/known_hosts' -o StrictHostKeyChecking=yes"
-          args=(--skip-pack --push --repo-url "ssh://git@github.com/$REPO.git" --branch "$BRANCH")
-          if [[ -n "$CONFIG" ]]; then args+=(--config "$CONFIG"); fi
-          if [[ -n "$PACK_COMMAND" ]]; then args+=(--pack-command "$PACK_COMMAND"); fi
-          if [[ -n "$ARCHIVE" ]]; then args+=(--archive "$ARCHIVE"); fi
-          if [[ -n "$PLUGIN_DIR" ]]; then args+=(--plugin-dir "$PLUGIN_DIR"); fi
-          if [[ -n "$CATEGORY" ]]; then args+=(--category "$CATEGORY"); fi
+          mode="$(bun -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).mode)' "$RUNNER_TEMP/bundle/meta.json")"
+          category="${CATEGORY_OVERRIDE:-$(bun -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).category ?? "")' "$RUNNER_TEMP/bundle/meta.json")}"
+          allow_pre="$(bun -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).allowPrerelease === true ? "true" : "false")' "$RUNNER_TEMP/bundle/meta.json")"
+          args=(--skip-pack --push --repo-url "ssh://git@github.com/$REPO.git" --branch "$BRANCH" --source-repo "$GITHUB_REPOSITORY" --source-commit "$GITHUB_SHA")
+          if [[ "$mode" == "archive" ]]; then
+            args+=(--archive "$RUNNER_TEMP/bundle/plugin.tar.gz")
+          elif [[ "$mode" == "plugin-dir" ]]; then
+            args+=(--plugin-dir "$RUNNER_TEMP/bundle/plugin-dir")
+          else
+            echo "Invalid bundle mode: $mode" >&2
+            exit 1
+          fi
+          if [[ -n "$category" ]]; then args+=(--category "$category"); fi
+          if [[ "$allow_pre" == "true" ]]; then args+=(--allow-prerelease); fi
           bun "$RUNNER_TEMP/mcp-kit/bin/publish-marketplace.mjs" "${args[@]}"
       - name: Remove deploy key
         if: always()

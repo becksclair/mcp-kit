@@ -100,10 +100,61 @@ interface WidgetContent {
   uri: string;
   text: string;
   _meta?: {
-    ui?: { csp?: { resourceDomains?: string[] } };
-    "openai/widgetCSP"?: { resource_domains?: string[] };
+    ui?: { csp?: { resourceDomains?: string[]; frameDomains?: string[] } };
+    "openai/widgetCSP"?: { resource_domains?: string[]; frame_domains?: string[] };
   };
 }
+
+function skipAssetRef(raw: string): boolean {
+  const value = raw.trim();
+  return (
+    !value || value.startsWith("#") || /^(?:data|blob|about|javascript|mailto|tel):/i.test(value)
+  );
+}
+
+function extractCssUrls(css: string): string[] {
+  const refs: string[] = [];
+  for (const match of css.matchAll(/\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))\s*\)/gi)) {
+    const raw = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+    if (!skipAssetRef(raw)) refs.push(raw);
+  }
+  return refs;
+}
+
+function extractHtmlAssets(html: string): Array<{ ref: string; kind: "resource" | "frame" }> {
+  const found: Array<{ ref: string; kind: "resource" | "frame" }> = [];
+  for (const tag of html.matchAll(
+    /<(script|link|img|iframe|source|video|audio|object|embed)\b([^>]*?)>/gi,
+  )) {
+    const tagName = tag[1]!.toLowerCase();
+    const attrs = tag[2] ?? "";
+    const kind = tagName === "iframe" ? "frame" : "resource";
+    for (const attr of attrs.matchAll(
+      /\b(src|href|data|poster|srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi,
+    )) {
+      const name = attr[1]!.toLowerCase();
+      const rawValue = attr[2] ?? attr[3] ?? attr[4] ?? "";
+      if (name === "srcset") {
+        for (const candidate of rawValue.split(",")) {
+          const ref = candidate.trim().split(/\s+/)[0] ?? "";
+          if (!skipAssetRef(ref)) found.push({ ref, kind });
+        }
+      } else if (!skipAssetRef(rawValue)) {
+        found.push({ ref: rawValue.trim(), kind });
+      }
+    }
+  }
+  for (const styleBlock of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    for (const ref of extractCssUrls(styleBlock[1] ?? "")) found.push({ ref, kind: "resource" });
+  }
+  for (const inlineStyle of html.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+    for (const ref of extractCssUrls(inlineStyle[1] ?? inlineStyle[2] ?? "")) {
+      found.push({ ref, kind: "resource" });
+    }
+  }
+  return found;
+}
+
 async function checkWidget(session: McpSession, uri: string, base: string) {
   const result = await session.request("resources/read", { uri });
   const widget = (result.contents as WidgetContent[]).find((item) => item.uri === uri);
@@ -115,16 +166,38 @@ async function checkWidget(session: McpSession, uri: string, base: string) {
 
   assert(Array.isArray(domains), "Missing widget CSP");
 
-  const assets = widget.text.matchAll(
-    /<(?:script|link|img)\b[^>]*?\s(?:src|href)\s*=\s*["']([^"']+)["']/gi,
-  );
-  for (const [, path] of assets) {
-    if (path!.startsWith("data:")) continue;
+  const frameDomains =
+    widget._meta?.ui?.csp?.frameDomains ?? widget._meta?.["openai/widgetCSP"]?.frame_domains;
+  const checked = new Set<string>();
+  const queue = extractHtmlAssets(widget.text).map((item) => ({ ...item, baseUrl: base }));
 
-    const url = local(base, path!);
+  while (queue.length > 0) {
+    const { ref, kind, baseUrl } = queue.shift()!;
+    const url = new URL(ref, baseUrl);
+    const allowed = kind === "frame" ? (frameDomains ?? domains) : domains;
 
-    assert(domains.includes(url.origin), "Widget asset outside CSP");
-    assert((await (await get(url)).arrayBuffer()).byteLength, "Empty asset");
+    assert(
+      (url.protocol === "http:" || url.protocol === "https:") && allowed.includes(url.origin),
+      `Widget ${kind} asset outside CSP: ${url.href}`,
+    );
+
+    if (checked.has(url.href)) continue;
+
+    checked.add(url.href);
+    if (url.origin !== new URL(base).origin) continue;
+
+    const response = await get(url);
+    const contentType = response.headers.get("content-type") ?? "";
+    const bytes = await response.arrayBuffer();
+
+    assert(bytes.byteLength, `Empty asset: ${url.href}`);
+
+    if (contentType.includes("text/css") || url.pathname.endsWith(".css")) {
+      const cssText = Buffer.from(bytes).toString("utf8");
+      for (const cssRef of extractCssUrls(cssText)) {
+        queue.push({ ref: cssRef, kind: "resource", baseUrl: url.href });
+      }
+    }
   }
 }
 

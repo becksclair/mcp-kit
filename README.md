@@ -418,9 +418,9 @@ on:
     types: [published]
 jobs:
   publish:
-    uses: becksclair/mcp-kit/.github/workflows/publish-marketplace-plugin.yml@v0.2.0
+    uses: becksclair/mcp-kit/.github/workflows/publish-marketplace-plugin.yml@<40-char-commit-sha>
     with:
-      kit_ref: v0.2.0
+      kit_ref: <40-char-commit-sha>
       setup_command: bun install --frozen-lockfile
       pack_command: bun run plugin
       archive: dist/example.tar.gz
@@ -428,7 +428,7 @@ jobs:
       HELIASAR_MARKETPLACE_DEPLOY_KEY: ${{ secrets.HELIASAR_MARKETPLACE_DEPLOY_KEY }}
 ```
 
-Set `guard_paths` to the space-separated inputs affecting your artifact: stable releases must match those paths on main. Setup and packing run before the SSH key is written.
+Set `guard_paths` to the space-separated inputs affecting your artifact: stable releases must match those paths on main. Packing runs in a separate unprivileged job with no deploy-key access, and publishing runs on a clean runner pinned to the immutable 40-character `kit_ref` SHA.
 
 ### 8. Conformance and post-deploy checks
 

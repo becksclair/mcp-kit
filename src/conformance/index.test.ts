@@ -21,13 +21,23 @@ test("tool contracts reject unsafe annotations, missing schemas, non-JSON and cr
   ])
     assert.throws(() => assertToolContracts({ tools: [invalid] }));
   for (const structuredContent of [
-    { token: "Bearer secret" },
+    { token: "opaque" },
+    { nested: { api_key: "abc" } },
+    { client_secret: "xyz" },
+    { data: "Bearer secret" },
+    { jwt: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue123" },
     { _meta: {} },
     { count: NaN },
     null,
     [],
   ])
     assert.throws(() => assertToolContracts(list, [{ structuredContent }]));
+
+  assert.throws(() =>
+    assertToolContracts(list, [{ structuredContent: { body: "contains raw-test-secret" } }], {
+      forbiddenValues: ["raw-test-secret"],
+    }),
+  );
 });
 
 test("layout requires fit on both axes, measured height, host theme changes and fullscreen", () => {

@@ -20,6 +20,7 @@ async function fixture(t: TestContext) {
     validIcon: true,
     csp: true,
     oversize: false,
+    widgetHtml: '<script src="/app.js"></script>',
   };
   const server = createServer((req, res) => {
     const { baseUrl } = state;
@@ -47,6 +48,13 @@ async function fixture(t: TestContext) {
         return;
       case "/app.js":
         res.end("loaded");
+        return;
+      case "/style.css":
+        res.setHeader("Content-Type", "text/css");
+        res.end('body { background: url("/bg.png"); }');
+        return;
+      case "/bg.png":
+        res.end(Buffer.from("89504e470d0a1a0a", "hex"));
         return;
       case "/mcp":
         if (!req.headers.authorization) {
@@ -103,7 +111,7 @@ async function fixture(t: TestContext) {
             contents: [
               {
                 uri: params.uri,
-                text: '<script src="/app.js"></script>',
+                text: state.widgetHtml,
                 _meta: { ui: { csp: { resourceDomains: state.csp ? [baseUrl] : [] } } },
               },
             ],
@@ -219,6 +227,27 @@ test("rejects broken discovery, public private paths, fake PNG and disallowed wi
 
   await assert.rejects(runConnectorSmoke(options), /CSP/);
   assert(!calls.includes("/app.js"));
+
+  state.csp = true;
+  state.widgetHtml =
+    '<link rel=stylesheet href=/style.css><img srcset="/bg.png 1x, https://evil.example/x.png 2x">';
+
+  await assert.rejects(runConnectorSmoke(options), /CSP/);
+
+  state.widgetHtml = "<style>body{background:url(https://evil.example/bg.png)}</style>";
+
+  await assert.rejects(runConnectorSmoke(options), /CSP/);
+
+  state.widgetHtml = '<iframe src="https://evil.example/frame"></iframe>';
+
+  await assert.rejects(runConnectorSmoke(options), /CSP/);
+
+  state.widgetHtml = "<link rel=stylesheet href=/style.css>";
+  await runConnectorSmoke(options);
+
+  assert(calls.includes("/style.css") && calls.includes("/bg.png"));
+
+  state.widgetHtml = '<script src="/app.js"></script>';
 
   state.validIcon = false;
 

@@ -37,6 +37,39 @@ export async function assertOAuthDiscoveryAndAuth(options: {
   }
 }
 
+const CREDENTIAL_KEY_PATTERN =
+  /^_meta$|^token$|^(?:.*[_-])?(?:access_?token|refresh_?token|id_?token|session_?token|auth_?token|bearer_?token|oauth_?token|api_?key|client_?secret|private_?key|secret_?key|secret|password|passwd|authorization|set-cookie|cookie)$/i;
+const CREDENTIAL_VALUE_PATTERN =
+  /\b(?:Bearer|Basic)\s+\S+|-----BEGIN [^\n]*PRIVATE KEY-----|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bsk-[A-Za-z0-9_-]{20,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/i;
+
+function assertNoCredentialLeak(
+  value: unknown,
+  path: string,
+  forbiddenValues?: readonly string[],
+): void {
+  if (typeof value === "string") {
+    assert.doesNotMatch(value, CREDENTIAL_VALUE_PATTERN, `Credential value leaked at ${path}`);
+
+    for (const secret of forbiddenValues ?? []) {
+      assert(!secret || !value.includes(secret), `Forbidden secret leaked at ${path}`);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      assertNoCredentialLeak(value[i], `${path}[${i}]`, forbiddenValues);
+    }
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+    assert(!CREDENTIAL_KEY_PATTERN.test(key), `Credential key leaked at ${path}.${key}`);
+
+    assertNoCredentialLeak(nested, `${path}.${key}`, forbiddenValues);
+  }
+}
+
 interface Tool {
   name: string;
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
@@ -45,6 +78,7 @@ interface Tool {
 export function assertToolContracts(
   list: { tools: readonly Tool[] },
   results: readonly { structuredContent?: unknown }[] = [],
+  options?: { forbiddenValues?: readonly string[] },
 ) {
   assertListBudget(list);
 
@@ -81,10 +115,8 @@ export function assertToolContracts(
       structuredContent,
       "Expected JSON-safe structuredContent",
     );
-    assert.doesNotMatch(
-      JSON.stringify(structuredContent),
-      /"(?:_meta|access_token|refresh_token|authorization|password)"\s*:|Bearer\s+\S+/i,
-    );
+
+    assertNoCredentialLeak(structuredContent, "structuredContent", options?.forbiddenValues);
   }
 }
 
