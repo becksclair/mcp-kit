@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,12 +10,15 @@ import { OAuthError, OAuthErrorCode } from "@modelcontextprotocol/server";
 import type { OAuthTokenVerifier } from "@modelcontextprotocol/server";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import {
+  AuthUnavailableError,
   CLIENT_EVICTION_MIN_AGE_SECS,
   OAuthGrantsStore,
   StaticKeyStore,
   StaticKeyVerifier,
   composeTokenVerifiers,
   createExternalJwtVerifier,
+  resolveDevJwtAuth,
+  withExpectedSubject,
 } from "./index.js";
 
 function tempDb(filename: string): { dir: string; path: string } {
@@ -360,5 +364,431 @@ describe("createExternalJwtVerifier", () => {
       () => verifier.verifyAccessToken(missingScopeJwt),
       (err: unknown) => err instanceof OAuthError && err.code === OAuthErrorCode.InsufficientScope,
     );
+  });
+
+  it("enforces expectedSubject without leaking subject values", async () => {
+    const { publicKey, privateKey } = await generateKeyPair("EdDSA");
+    const jwk = await exportJWK(publicKey);
+    const issuer = "https://auth.heliasar.test/";
+    const audience = "https://mail.heliasar.test/mcp";
+    const verifier = createExternalJwtVerifier({
+      issuer,
+      audience,
+      expectedSubject: "expected-user",
+      getKey: async () => publicKey,
+    });
+    const sign = (subject?: string) => {
+      const jwt = new SignJWT({ scope: "mail:read" })
+        .setProtectedHeader({ alg: "EdDSA", kid: jwk.kid ?? "k1" })
+        .setIssuer(issuer)
+        .setAudience(audience)
+        .setIssuedAt()
+        .setExpirationTime("5m");
+      if (subject !== undefined) jwt.setSubject(subject);
+
+      return jwt.sign(privateKey);
+    };
+
+    const accepted = await verifier.verifyAccessToken(await sign("expected-user"));
+
+    assert.equal(accepted.extra?.subject, "expected-user");
+
+    for (const token of [await sign("actual-secret-subject"), await sign()]) {
+      await assert.rejects(
+        () => verifier.verifyAccessToken(token),
+        (err: unknown) =>
+          err instanceof OAuthError &&
+          err.code === OAuthErrorCode.InvalidToken &&
+          !err.message.includes("expected-user") &&
+          !err.message.includes("actual-secret-subject"),
+      );
+    }
+  });
+
+  it("enforces requireKid by default only for remote JWKS verifiers", async () => {
+    const { publicKey, privateKey } = await generateKeyPair("EdDSA");
+    const jwk = await exportJWK(publicKey);
+    const issuer = "https://auth.heliasar.test/";
+    const audience = "https://mail.heliasar.test/mcp";
+    const sign = (kid?: string) => {
+      const jwt = new SignJWT({ scope: "mail:read" })
+        .setIssuer(issuer)
+        .setAudience(audience)
+        .setIssuedAt()
+        .setExpirationTime("5m");
+      jwt.setProtectedHeader({ alg: "EdDSA", ...(kid !== undefined ? { kid } : {}) });
+
+      return jwt.sign(privateKey);
+    };
+
+    const localKeyVerifier = createExternalJwtVerifier({
+      issuer,
+      audience,
+      getKey: async () => publicKey,
+    });
+    const explicitlyRequired = createExternalJwtVerifier({
+      issuer,
+      audience,
+      getKey: async () => publicKey,
+      requireKid: true,
+    });
+
+    assert.equal(
+      (await localKeyVerifier.verifyAccessToken(await sign())).extra?.subject,
+      undefined,
+    );
+    await assert.rejects(
+      async () => explicitlyRequired.verifyAccessToken(await sign()),
+      (err: unknown) => err instanceof OAuthError && err.code === OAuthErrorCode.InvalidToken,
+    );
+    await assert.rejects(
+      async () => explicitlyRequired.verifyAccessToken(await sign("")),
+      (err: unknown) => err instanceof OAuthError && err.code === OAuthErrorCode.InvalidToken,
+    );
+    assert.ok(await explicitlyRequired.verifyAccessToken(await sign("k1")));
+
+    let jwksFetches = 0;
+    const server = createServer((_req, res) => {
+      jwksFetches += 1;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({
+          keys: [
+            { ...jwk, kid: "k1", alg: "EdDSA", use: "sig" },
+            { ...jwk, kid: "k2", alg: "EdDSA", use: "sig" },
+          ],
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const address = server.address();
+
+    assert.ok(address && typeof address !== "string");
+
+    const remoteVerifier = createExternalJwtVerifier({
+      issuer,
+      audience,
+      jwksUri: `http://127.0.0.1:${address.port}/keys`,
+    });
+
+    try {
+      await assert.rejects(
+        async () => remoteVerifier.verifyAccessToken(await sign()),
+        (err: unknown) => err instanceof OAuthError && err.code === OAuthErrorCode.InvalidToken,
+      );
+      assert.equal(jwksFetches, 0);
+
+      const unsupportedCrit = await new SignJWT({ scope: "mail:read" })
+        .setProtectedHeader({ alg: "EdDSA", kid: "k1", crit: ["unknown_ext"], unknown_ext: true })
+        .setIssuer(issuer)
+        .setAudience(audience)
+        .setIssuedAt()
+        .setExpirationTime("5m")
+        .sign(privateKey, { crit: { unknown_ext: false } });
+
+      await assert.rejects(
+        () => remoteVerifier.verifyAccessToken(unsupportedCrit),
+        (err: unknown) => err instanceof OAuthError && err.code === OAuthErrorCode.InvalidToken,
+      );
+      assert.ok(await remoteVerifier.verifyAccessToken(await sign("k1")));
+      assert.equal(jwksFetches, 1);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("raises AuthUnavailableError for non-JOSE failures and propagates it through composition", async () => {
+    const { privateKey } = await generateKeyPair("EdDSA");
+    const issuer = "https://auth.heliasar.test/";
+    const audience = "https://mail.heliasar.test/mcp";
+    const outage = new TypeError("fetch failed");
+    const verifier = createExternalJwtVerifier({
+      issuer,
+      audience,
+      getKey: async () => {
+        throw outage;
+      },
+    });
+    const token = await new SignJWT({ scope: "mail:read" })
+      .setProtectedHeader({ alg: "EdDSA", kid: "k1" })
+      .setIssuer(issuer)
+      .setAudience(audience)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(privateKey);
+
+    await assert.rejects(
+      () => verifier.verifyAccessToken(token),
+      (err: unknown) =>
+        err instanceof AuthUnavailableError &&
+        err.name === "AuthUnavailableError" &&
+        err.message === "Authentication service unavailable" &&
+        err.cause === outage,
+    );
+
+    const oauthFailure = new OAuthError(OAuthErrorCode.TemporarilyUnavailable, "jwks unavailable");
+    const oauthThrower = createExternalJwtVerifier({
+      issuer,
+      audience,
+      getKey: async () => {
+        throw oauthFailure;
+      },
+    });
+
+    await assert.rejects(
+      () => oauthThrower.verifyAccessToken(token),
+      (err: unknown) => {
+        return err === oauthFailure;
+      },
+    );
+
+    let fallbackCalled = false;
+    const fallback: OAuthTokenVerifier = {
+      async verifyAccessToken() {
+        fallbackCalled = true;
+        return { token, clientId: "fallback", scopes: [] };
+      },
+    };
+    const composed = composeTokenVerifiers(verifier, fallback);
+
+    await assert.rejects(() => composed.verifyAccessToken(token), AuthUnavailableError);
+    assert.equal(fallbackCalled, false);
+
+    const server = createServer((_req, res) => {
+      res.statusCode = 500;
+      res.end("upstream failure");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const address = server.address();
+
+    assert.ok(address && typeof address !== "string");
+
+    const remoteVerifier = createExternalJwtVerifier({
+      issuer,
+      audience,
+      jwksUri: `http://127.0.0.1:${address.port}/keys`,
+    });
+
+    try {
+      await assert.rejects(() => remoteVerifier.verifyAccessToken(token), AuthUnavailableError);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe("withExpectedSubject", () => {
+  it("accepts matching subjects and rejects mismatches without leaking them", async () => {
+    const base: OAuthTokenVerifier = {
+      async verifyAccessToken(token) {
+        if (token === "missing-subject") {
+          return { token, clientId: "c", scopes: [] };
+        }
+
+        return {
+          token,
+          clientId: "c",
+          scopes: [],
+          extra: { subject: token === "ok" ? "user-1" : "secret-user-2" },
+        };
+      },
+    };
+    const verifier = withExpectedSubject(base, "user-1");
+
+    assert.equal((await verifier.verifyAccessToken("ok")).extra?.subject, "user-1");
+
+    for (const token of ["mismatch", "missing-subject"]) {
+      await assert.rejects(
+        () => verifier.verifyAccessToken(token),
+        (err: unknown) =>
+          err instanceof OAuthError &&
+          err.code === OAuthErrorCode.InvalidToken &&
+          !err.message.includes("user-1") &&
+          !err.message.includes("secret-user-2"),
+      );
+    }
+
+    const failing: OAuthTokenVerifier = {
+      async verifyAccessToken() {
+        throw new AuthUnavailableError();
+      },
+    };
+
+    await assert.rejects(
+      () => withExpectedSubject(failing, "user-1").verifyAccessToken("any"),
+      AuthUnavailableError,
+    );
+  });
+});
+
+describe("resolveDevJwtAuth", () => {
+  it("returns undefined when the env var is missing or blank", () => {
+    const issuer = "https://auth.heliasar.test/";
+    const publicBaseUrl = "http://127.0.0.1:8787";
+
+    assert.equal(resolveDevJwtAuth({ issuer, publicBaseUrl, env: {} }), undefined);
+    assert.equal(
+      resolveDevJwtAuth({
+        issuer,
+        publicBaseUrl,
+        env: { MCP_DEV_JWKS_URL: "" },
+      }),
+      undefined,
+    );
+    assert.equal(
+      resolveDevJwtAuth({
+        issuer,
+        publicBaseUrl,
+        env: { MCP_DEV_JWKS_URL: "   \t\n" },
+      }),
+      undefined,
+    );
+    assert.equal(
+      resolveDevJwtAuth({
+        issuer,
+        publicBaseUrl: "https://not-a-loopback.example",
+        env: {},
+      }),
+      undefined,
+    );
+  });
+
+  it("builds the dev external-jwt config for valid loopback URLs and custom env names", () => {
+    const issuer = new URL("https://auth.heliasar.test/realms/dev");
+    const result = resolveDevJwtAuth({
+      issuer,
+      publicBaseUrl: "http://127.0.0.1:8787/",
+      expectedSubject: "dev-user",
+      requiredScopes: ["mail:read"],
+      scopesSupported: ["mail:read", "mail:write"],
+      env: { MCP_DEV_JWKS_URL: "http://127.0.0.1:9999/.well-known/jwks.json" },
+    });
+
+    assert.deepEqual(result, {
+      mode: "external-jwt",
+      issuer,
+      jwksUri: "http://127.0.0.1:9999/.well-known/jwks.json",
+      expectedSubject: "dev-user",
+      requiredScopes: ["mail:read"],
+      scopesSupported: ["mail:read", "mail:write"],
+      algorithms: ["EdDSA", "RS256"],
+    });
+
+    const minimal = resolveDevJwtAuth({
+      issuer: "https://auth.heliasar.test/",
+      publicBaseUrl: new URL("http://[::1]:8787/"),
+      envVar: "CUSTOM_JWKS",
+      env: { CUSTOM_JWKS: "http://[::1]:9000/keys" },
+    });
+
+    assert.deepEqual(minimal, {
+      mode: "external-jwt",
+      issuer: "https://auth.heliasar.test/",
+      jwksUri: "http://[::1]:9000/keys",
+      expectedSubject: undefined,
+      requiredScopes: undefined,
+      scopesSupported: undefined,
+      algorithms: ["EdDSA", "RS256"],
+    });
+
+    for (const publicBaseUrl of [
+      "http://127.0.0.1:8787",
+      "http://127.0.0.1:8787/",
+      "http://127.0.0.1:80",
+      new URL("http://127.0.0.1:8787"),
+      "http://[::1]:8787",
+      new URL("http://[::1]:8787/"),
+    ] as const) {
+      assert.ok(
+        resolveDevJwtAuth({
+          issuer: "https://auth.heliasar.test/",
+          publicBaseUrl,
+          env: { MCP_DEV_JWKS_URL: "http://127.0.0.1:9000/keys" },
+        }),
+      );
+    }
+
+    for (const jwksUri of [
+      "http://127.0.0.1:9000/keys",
+      "http://127.0.0.1:9000/",
+      "http://127.0.0.1:80/keys",
+      "http://[::1]:9000/keys",
+    ]) {
+      assert.equal(
+        resolveDevJwtAuth({
+          issuer: "https://auth.heliasar.test/",
+          publicBaseUrl: "http://127.0.0.1:8787",
+          env: { MCP_DEV_JWKS_URL: jwksUri },
+        })?.jwksUri,
+        jwksUri,
+      );
+    }
+  });
+
+  it("rejects invalid publicBaseUrl values when development auth is enabled", () => {
+    for (const publicBaseUrl of [
+      "not a url",
+      "https://127.0.0.1:8787",
+      "http://localhost:8787",
+      "http://127.0.0.1",
+      "http://127.0.0.1:0",
+      "http://127.0.0.1:8787/subpath",
+      "http://127.0.0.1:8787/?query=1",
+      "http://127.0.0.1:8787/#fragment",
+      "http://user:pass@127.0.0.1:8787",
+      "http://user@127.0.0.1:8787",
+      "http://0.0.0.0:8787",
+      "http://example.com:8787",
+      "http://127.1:8787",
+      "http://127.0.0.1:65536",
+      new URL("http://localhost:8787"),
+      new URL("http://127.0.0.1:8787/subpath"),
+    ] as const) {
+      assert.throws(
+        () =>
+          resolveDevJwtAuth({
+            issuer: "https://auth.heliasar.test/",
+            publicBaseUrl,
+            env: { MCP_DEV_JWKS_URL: "http://127.0.0.1:9000/keys" },
+          }),
+        /publicBaseUrl/,
+        String(publicBaseUrl),
+      );
+    }
+  });
+
+  it("rejects invalid MCP_DEV_JWKS_URL values", () => {
+    for (const jwksUri of [
+      "file:///keys",
+      "https://127.0.0.1:8000/keys",
+      "http://localhost:8000/keys",
+      "http://127.1:8000/keys",
+      "http://0.0.0.0:8000/keys",
+      "http://[::]:8000/keys",
+      "http://127.0.0.1/keys",
+      "http://127.0.0.1:0/keys",
+      "http://127.0.0.1:65536/keys",
+      "http://127.0.0.1:08000/keys",
+      "http://127.0.0.1:8000@other.example/keys",
+      "http://user@127.0.0.1:8000/keys",
+      "http://127.0.0.1:8000/keys?query",
+      "http://127.0.0.1:8000/keys#fragment",
+      "http://127.0.0.1:8000/ke ys",
+      "http://127.0.0.1:8000/../keys",
+      "http://127.0.0.1:8000/./keys",
+      "http://127.0.0.1:8000/%zz",
+      "http://127.0.0.1:8000",
+    ]) {
+      assert.throws(
+        () =>
+          resolveDevJwtAuth({
+            issuer: "https://auth.heliasar.test/",
+            publicBaseUrl: "http://127.0.0.1:8787",
+            env: { MCP_DEV_JWKS_URL: jwksUri },
+          }),
+        /MCP_DEV_JWKS_URL/,
+        jwksUri,
+      );
+    }
   });
 });

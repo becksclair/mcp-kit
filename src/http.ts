@@ -1,15 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
-import type { Server as HttpServer } from "node:http";
+import type { IncomingHttpHeaders, Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { performance } from "node:perf_hooks";
 import {
   getOAuthProtectedResourceMetadataUrl,
   hostHeaderValidation,
-  requireBearerAuth,
 } from "@modelcontextprotocol/express";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
-import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextprotocol/server";
+import {
+  OAuthError,
+  OAuthErrorCode,
+  bearerAuthChallengeResponse,
+  checkResourceAllowed,
+  resourceUrlFromServerUrl,
+  verifyBearerToken,
+} from "@modelcontextprotocol/server";
 import type { AuthInfo, McpServer, OAuthTokenVerifier } from "@modelcontextprotocol/server";
 import express from "express";
 import type {
@@ -21,6 +27,7 @@ import type {
   Router,
 } from "express";
 import {
+  AuthUnavailableError,
   composeTokenVerifiers,
   createExternalJwtVerifier,
   createProtectedResourceMetadataRouter,
@@ -56,10 +63,33 @@ export type McpAuthConfig =
       scopesSupported?: string[];
     };
 
+export type ClientLabel = "openai" | "grok" | "other";
+
+export function clientLabel(
+  headers: IncomingHttpHeaders | Record<string, string | string[] | undefined>,
+): ClientLabel {
+  let raw = headers["user-agent"];
+  if (raw === undefined) {
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() === "user-agent") {
+        raw = value;
+        break;
+      }
+    }
+  }
+
+  const agent = (Array.isArray(raw) ? raw.join(",") : (raw ?? "")).toLowerCase();
+  if (agent.includes("openai")) return "openai";
+  if (agent.includes("grok")) return "grok";
+
+  return "other";
+}
+
 export interface RequestLogEvent {
   event: "http_request";
   requestId: string;
   cfRay?: string;
+  clientLabel?: ClientLabel;
   method: string;
   path: string;
   status: number;
@@ -86,12 +116,16 @@ export interface CreateMcpHttpAppOptions {
   staticKeys?: string | StaticKeyStore;
   /** Additional allowed `Host` header hostnames (public origin host and loopback are always allowed). */
   allowedHosts?: string[];
+  /** Require browser requests to carry the exact public `Origin`, excluding optional path prefixes. */
+  sameOrigin?: boolean | { excludePaths?: readonly string[] };
   /** Enable Express `trust proxy` (set `true` behind Cloudflare Tunnel / reverse proxies). */
   trustProxy?: boolean;
   /** Maximum JSON request body size on `/mcp`. Defaults to `"4mb"`. */
   maxBodySize?: string;
   /** Maximum concurrent in-flight HTTP requests before returning 503. Defaults to `64`. */
   maxConcurrentRequests?: number;
+  /** Per-request timeout in milliseconds. Responds 504 when the response has not started. */
+  requestTimeoutMs?: number;
   /** Return pure JSON responses instead of SSE streams on `POST /mcp`. Defaults to `true`. */
   enableJsonResponse?: boolean;
   /** Optional PNG icon served at `/logo.png` and `/favicon.png`. */
@@ -106,6 +140,10 @@ export interface CreateMcpHttpAppOptions {
   interceptRpc?: (req: Request, res: Response) => Promise<boolean> | boolean;
   /** Optional health details merged into `/healthz`. */
   healthDetails?: () => Record<string, unknown>;
+  /** Optional replacement `/healthz` handler. */
+  healthCheck?: () =>
+    | { status?: number; body: Record<string, unknown> }
+    | Promise<{ status?: number; body: Record<string, unknown> }>;
   /** Optional app-owned cleanup callback invoked alongside store cleanup timers. */
   onCleanup?: () => void | Promise<void>;
   /** Optional app-owned shutdown callback invoked during `runtime.close()` / `serveMcpApp()` teardown. */
@@ -153,7 +191,7 @@ export function createSecurityHeadersMiddleware(isHttps: boolean): RequestHandle
 
 const defaultErrorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
   if (res.headersSent) {
-    res.destroy();
+    if (!res.writableEnded) res.destroy();
     return;
   }
 
@@ -163,6 +201,15 @@ const defaultErrorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
       : 500;
   res.status(status).json({ error: status >= 500 ? "internal_error" : "bad_request" });
 };
+
+function matchesExcludedPath(pathname: string, excludePaths: readonly string[]): boolean {
+  return excludePaths.some((prefix) => {
+    if (pathname === prefix) return true;
+    if (prefix.endsWith("/")) return pathname.startsWith(prefix);
+
+    return pathname.startsWith(`${prefix}/`);
+  });
+}
 
 /**
  * Builds a hardened Express 5 app hosting a stateless Streamable HTTP MCP endpoint with either
@@ -195,6 +242,43 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
   app.use(hostHeaderValidation(allowedHosts));
   app.use(createSecurityHeadersMiddleware(baseUrl.protocol === "https:"));
 
+  if (options.sameOrigin) {
+    const excludePaths = options.sameOrigin === true ? [] : (options.sameOrigin.excludePaths ?? []);
+    const expectedOrigin = baseUrl.origin;
+
+    app.use((req, res, next) => {
+      const origin = req.headers.origin;
+      if (origin === undefined) {
+        next();
+        return;
+      }
+
+      if (matchesExcludedPath(req.path, excludePaths)) {
+        next();
+        return;
+      }
+
+      let normalizedOrigin: string | undefined;
+      try {
+        normalizedOrigin = new URL(origin).origin;
+      } catch {
+        normalizedOrigin = undefined;
+      }
+
+      if (
+        req.headersDistinct.origin?.length !== 1 ||
+        origin === "null" ||
+        normalizedOrigin !== expectedOrigin ||
+        origin !== expectedOrigin
+      ) {
+        res.status(403).json({ error: "forbidden_origin" });
+        return;
+      }
+
+      next();
+    });
+  }
+
   const maxConcurrent = options.maxConcurrentRequests ?? 64;
   let pending = 0;
 
@@ -215,6 +299,7 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
           event: "http_request",
           requestId,
           ...(ray && CF_RAY_RE.test(ray) ? { cfRay: ray } : {}),
+          clientLabel: clientLabel(req.headers),
           method: req.method,
           path: safePath,
           status: res.statusCode,
@@ -224,6 +309,7 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
     }
 
     if (pending >= maxConcurrent) {
+      res.setHeader("Retry-After", "1");
       res.status(503).json({ error: "server_busy" });
       return;
     }
@@ -234,6 +320,26 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
     });
     next();
   });
+
+  const requestTimeoutMs = options.requestTimeoutMs;
+  if (
+    typeof requestTimeoutMs === "number" &&
+    Number.isFinite(requestTimeoutMs) &&
+    requestTimeoutMs > 0
+  ) {
+    app.use((_req, res, next) => {
+      const timer = setTimeout(() => {
+        if (!res.headersSent) {
+          res.status(504).json({ error: "request_timeout" });
+        }
+      }, requestTimeoutMs);
+      const clearTimer = () => clearTimeout(timer);
+
+      res.once("finish", clearTimer);
+      res.once("close", clearTimer);
+      next();
+    });
+  }
 
   // Set up authentication strategy.
   let staticKeyStore: StaticKeyStore | undefined;
@@ -317,17 +423,55 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
       ? composeTokenVerifiers(staticKeyVerifier, primaryVerifier)
       : (primaryVerifier ?? staticKeyVerifier);
 
-  const bearerAuth: RequestHandler | undefined = combinedVerifier
-    ? requireBearerAuth({
+  const bearerAuthOptions = combinedVerifier
+    ? {
         verifier: combinedVerifier,
         requiredScopes,
         expectedResource: resourceUrl,
         resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resourceUrl),
-      })
+      }
+    : undefined;
+  const bearerAuth: RequestHandler | undefined = bearerAuthOptions
+    ? async (req, res, next) => {
+        try {
+          req.auth = await verifyBearerToken(req.headers.authorization, bearerAuthOptions);
+          if (res.headersSent) return;
+
+          next();
+        } catch (error) {
+          if (res.headersSent) return;
+
+          if (error instanceof AuthUnavailableError) {
+            res.setHeader("Retry-After", "5");
+            res.status(503).json({
+              error: "temporarily_unavailable",
+              error_description: "Authentication service unavailable",
+            });
+            return;
+          }
+
+          const response = bearerAuthChallengeResponse(error, bearerAuthOptions);
+          const challenge = response.headers.get("WWW-Authenticate");
+          if (challenge !== null) res.set("WWW-Authenticate", challenge);
+          const body =
+            error instanceof OAuthError
+              ? error
+              : new OAuthError(OAuthErrorCode.ServerError, "Internal Server Error");
+          res.status(response.status).json(body.toResponseObject());
+        }
+      }
     : undefined;
 
-  app.get("/healthz", (_req, res) => {
+  app.get("/healthz", async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    if (options.healthCheck) {
+      const result = await options.healthCheck();
+      if (res.headersSent) return;
+
+      res.status(result.status ?? 200).json(result.body);
+      return;
+    }
+
     res.json({
       ok: true,
       service: options.serviceName,
@@ -392,11 +536,16 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
         return;
       }
 
-      if (options.interceptRpc && (await options.interceptRpc(req, res))) {
+      if (options.interceptRpc && ((await options.interceptRpc(req, res)) || res.headersSent)) {
         return;
       }
 
       const server = await options.createServer(req.auth, req);
+      if (res.headersSent) {
+        await Promise.allSettled([server.close()]);
+        return;
+      }
+
       const transport = new NodeStreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: options.enableJsonResponse ?? true,
