@@ -1,0 +1,103 @@
+name: Publish marketplace plugin
+
+on:
+  workflow_call:
+    inputs:
+      pack_command: { type: string }
+      setup_command: { type: string }
+      archive: { type: string }
+      plugin_dir: { type: string }
+      config: { type: string }
+      category: { type: string }
+      guard_paths:
+        type: string
+        default: "plugin.json mcp.json skills assets scripts package.json bun.lock"
+      bun_version: { type: string, default: "1.4.5" }
+      runner: { type: string, default: "ubuntu-24.04-arm" }
+      environment: { type: string, default: "marketplace-publish" }
+      marketplace_repo: { type: string, default: "becksclair/heliasar-marketplace" }
+      marketplace_branch: { type: string, default: "main" }
+      kit_ref: { type: string, default: "main" }
+    secrets:
+      HELIASAR_MARKETPLACE_DEPLOY_KEY: { required: true }
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: >-
+      (github.event_name != 'release' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'release' && github.event.action == 'published' &&
+      !github.event.release.prerelease && !github.event.release.draft)
+    runs-on: ${{ inputs.runner }}
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 15
+    concurrency:
+      group: marketplace-${{ github.repository }}
+      cancel-in-progress: false
+    env:
+      CONFIG: ${{ inputs.config }}
+      PACK_COMMAND: ${{ inputs.pack_command }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reject stale releases
+        if: github.event_name == 'release'
+        env:
+          GUARD_PATHS: ${{ inputs.guard_paths }}
+        run: |
+          read -ra paths <<< "$GUARD_PATHS"
+          git merge-base --is-ancestor HEAD origin/main
+          git diff --exit-code HEAD origin/main -- "${paths[@]}"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ inputs.bun_version }}
+      - name: Check out publisher
+        env:
+          KIT_REF: ${{ inputs.kit_ref }}
+        run: |
+          git init "$RUNNER_TEMP/mcp-kit"
+          git -C "$RUNNER_TEMP/mcp-kit" fetch --depth 1 -- https://github.com/becksclair/mcp-kit.git "$KIT_REF"
+          git -C "$RUNNER_TEMP/mcp-kit" checkout --detach FETCH_HEAD
+      - name: Set up connector
+        if: inputs.setup_command != ''
+        env:
+          SETUP_COMMAND: ${{ inputs.setup_command }}
+        run: bash -eo pipefail -c "$SETUP_COMMAND"
+      - name: Pack before provisioning deploy credentials
+        run: |
+          args=(--pack-only)
+          if [[ -n "$CONFIG" ]]; then args+=(--config "$CONFIG"); fi
+          if [[ -n "$PACK_COMMAND" ]]; then args+=(--pack-command "$PACK_COMMAND"); fi
+          bun "$RUNNER_TEMP/mcp-kit/bin/publish-marketplace.mjs" "${args[@]}"
+      - name: Configure SSH
+        env:
+          DEPLOY_KEY: ${{ secrets.HELIASAR_MARKETPLACE_DEPLOY_KEY }}
+        run: |
+          test -n "$DEPLOY_KEY"
+          umask 077
+          mkdir "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/ssh/id_ed25519"
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/ssh/known_hosts"
+      - name: Publish
+        env:
+          ARCHIVE: ${{ inputs.archive }}
+          PLUGIN_DIR: ${{ inputs.plugin_dir }}
+          CATEGORY: ${{ inputs.category }}
+          REPO: ${{ inputs.marketplace_repo }}
+          BRANCH: ${{ inputs.marketplace_branch }}
+        run: |
+          export GIT_SSH_COMMAND="ssh -i '$RUNNER_TEMP/ssh/id_ed25519' -o IdentitiesOnly=yes -o UserKnownHostsFile='$RUNNER_TEMP/ssh/known_hosts' -o StrictHostKeyChecking=yes"
+          args=(--skip-pack --push --repo-url "ssh://git@github.com/$REPO.git" --branch "$BRANCH")
+          if [[ -n "$CONFIG" ]]; then args+=(--config "$CONFIG"); fi
+          if [[ -n "$PACK_COMMAND" ]]; then args+=(--pack-command "$PACK_COMMAND"); fi
+          if [[ -n "$ARCHIVE" ]]; then args+=(--archive "$ARCHIVE"); fi
+          if [[ -n "$PLUGIN_DIR" ]]; then args+=(--plugin-dir "$PLUGIN_DIR"); fi
+          if [[ -n "$CATEGORY" ]]; then args+=(--category "$CATEGORY"); fi
+          bun "$RUNNER_TEMP/mcp-kit/bin/publish-marketplace.mjs" "${args[@]}"
+      - name: Remove deploy key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"

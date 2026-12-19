@@ -17,5 +17,5 @@
     "skipLibCheck": true
   },
   "include": ["src"],
-  "exclude": ["src/dev-host", "src/plugin"]
+  "exclude": ["src/dev-host", "src/plugin", "src/marketplace/index.ts"]
 }

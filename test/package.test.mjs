@@ -25,8 +25,13 @@ test("the toolkit uses built-in SQLite without a native driver or ORM", () => {
 
 // Dev-only source entries stay outside `dist/` and the root export so production imports never
 // load Bun-only development tooling or its optional peers.
-const SOURCE_DEV_ENTRIES = ["./dev-host", "./dev-jwks", "./plugin"];
-const NOT_MIRRORED = new Set(["./oxlint-spacing", ...SOURCE_DEV_ENTRIES]);
+const SOURCE_DEV_ENTRIES = ["./dev-host", "./dev-jwks", "./marketplace", "./plugin"];
+const NOT_MIRRORED = new Set([
+  "./oxlint-spacing",
+  "./conformance",
+  "./smoke",
+  ...SOURCE_DEV_ENTRIES,
+]);
 
 test("only dev tooling entries are shipped as source, outside the root and production dependencies", () => {
   const sourceEntries = Object.entries(manifest.exports)
@@ -62,6 +67,29 @@ test("only dev tooling entries are shipped as source, outside the root and produ
     if (NOT_MIRRORED.has(path)) continue;
 
     assert.match(entry.import, /^\.\/dist\//, `${path} must still ship from dist`);
+  }
+});
+
+test("standalone tooling is packaged without polluting the root", async () => {
+  const root = await import(manifest.name);
+  for (const [path, fn] of [
+    ["smoke", "runConnectorSmoke"],
+    ["conformance", "assertToolContracts"],
+  ]) {
+    const entry = manifest.exports["./" + path];
+
+    assert.ok(readFileSync(entry.types, "utf8").includes(fn));
+    assert.equal(typeof (await import(manifest.name + "/" + path))[fn], "function");
+    assert.equal(root[fn], undefined);
+  }
+
+  assert.equal(manifest.exports["./marketplace"].import, "./src/marketplace/index.ts");
+
+  for (const dir of ["bin", "src/marketplace", "src/smoke/client.ts"])
+    assert.ok(manifest.files.includes(dir));
+  for (const name of ["smoke-connector", "publish-marketplace"]) {
+    assert.equal(manifest.bin[name], "bin/" + name + ".mjs");
+    assert.match(readFileSync(manifest.bin[name], "utf8"), /^#!\/usr\/bin\/env (node|bun)/);
   }
 });
 

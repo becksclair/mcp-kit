@@ -5,6 +5,10 @@ import assert from "node:assert/strict";
 import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, posix, resolve } from "node:path";
 
+import { validateSkillContracts } from "./skill-validator.js";
+import type { SkillValidationOptions } from "./skill-validator.js";
+export * from "./skill-validator.js";
+
 const PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 const MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 const MAX_SKILL_BYTES = 1024 * 1024;
@@ -49,6 +53,7 @@ export interface PackPluginOptions {
    * `mcp.json`, for clients whose Streamable HTTP parser rejects per-server extensions.
    */
   strippedExtensionsOutput?: string;
+  skillValidation?: Omit<SkillValidationOptions, "skills">;
   /** Optional product-specific assertions executed after shared schema checks and before packing. */
   assert?: (context: PluginContext) => void | Promise<void>;
 }
@@ -223,6 +228,15 @@ export async function packPlugin(options: PackPluginOptions): Promise<PackPlugin
     } else {
       include(extra.to, extra.from);
     }
+  }
+
+  if (options.skillValidation) {
+    const skills = Object.fromEntries(
+      Object.entries(files)
+        .filter(([path]) => path.startsWith("skills/") && path.endsWith(".md"))
+        .map(([path, data]) => [path, data.toString()]),
+    );
+    validateSkillContracts({ ...options.skillValidation, skills });
   }
 
   const getFile = (archivePath: string): Buffer => {

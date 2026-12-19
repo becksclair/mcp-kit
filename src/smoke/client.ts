@@ -1,4 +1,4 @@
-// Adapted from DevSpace's MIT widget host (see LICENSE.devspace in this directory).
+// Adapted from DevSpace's MIT widget host (see the bundled LICENSE.devspace).
 //
 // A minimal Streamable HTTP MCP client for the host backend. It accepts JSON and SSE replies,
 // keeps the server's session ID and negotiated protocol version, and signs every request with a
@@ -93,6 +93,7 @@ export class McpSession {
     private readonly endpoint: URL,
     private readonly sign: () => string | Promise<string>,
     private readonly timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    private readonly clientName = "mcp-kit-smoke",
   ) {}
 
   private headers(token: string): Record<string, string> {
@@ -165,7 +166,7 @@ export class McpSession {
       capabilities: {
         extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
       },
-      clientInfo: { name: "mcp-kit-dev-host", version: "1.0.0" },
+      clientInfo: { name: this.clientName, version: "1.0.0" },
     });
     if (typeof result.protocolVersion !== "string")
       throw new McpRequestError("initialize returned no protocol version");

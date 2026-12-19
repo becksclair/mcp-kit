@@ -12,6 +12,7 @@
     "typescript/no-require-imports": "error",
     "import/consistent-type-specifier-style": "error",
     "import/first": "error",
+    "no-underscore-dangle": ["warn", { "allow": ["_meta", "__devHostSandbox", "__devHostOpenai"] }],
     "no-unused-vars": "error",
     "no-shadow": "error",
     "no-irregular-whitespace": ["error", { "skipStrings": false, "skipRegExps": false }],

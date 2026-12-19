@@ -1,4 +1,6 @@
 // The functions below run in the browser, serialized into the sandbox page.
+// Hoisted helpers would be missing from the serialized function bodies.
+/* oxlint-disable unicorn/consistent-function-scoping */
 /// <reference lib="dom" />
 // Adapted from DevSpace's MIT widget host (see LICENSE.devspace in this directory).
 //

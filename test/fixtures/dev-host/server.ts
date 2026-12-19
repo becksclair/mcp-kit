@@ -20,6 +20,13 @@ const base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
 
 let count = 0;
 const calls: Record<string, number> = {};
+const record = (name: string) => (calls[name] = (calls[name] ?? 0) + 1);
+
+const echo = async (args: unknown) => ({
+  content: [{ type: "text" as const, text: JSON.stringify(args) }],
+  structuredContent: { received: args as Record<string, unknown> },
+});
+
 // Shaped like schemars 2020-12 output: local $refs and nullable unions.
 const TARGETS = { enum: ["desk", "kitchen", "hallway"], type: "string" };
 const PICK_SCENE = {
@@ -63,7 +70,6 @@ const runtime = createMcpHttpApp({
   },
   createServer: (auth) => {
     const server = new McpServer({ name: "dev-host-fixture", version: "0.0.0" });
-    const record = (name: string) => (calls[name] = (calls[name] ?? 0) + 1);
 
     server.registerTool(
       "whoami",
@@ -119,10 +125,6 @@ const runtime = createMcpHttpApp({
         };
       },
     );
-    const echo = async (args: unknown) => ({
-      content: [{ type: "text" as const, text: JSON.stringify(args) }],
-      structuredContent: { received: args as Record<string, unknown> },
-    });
     server.registerTool(
       "pick_scene",
       { description: "Echoes its arguments.", inputSchema: fromJsonSchema(PICK_SCENE as never) },

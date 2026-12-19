@@ -1,0 +1,5 @@
+{
+  "extends": "../plugin/tsconfig.json",
+  "compilerOptions": { "rootDir": ".", "exactOptionalPropertyTypes": false },
+  "include": ["*.ts"]
+}
