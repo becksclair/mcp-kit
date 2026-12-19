@@ -31,10 +31,15 @@ export {
   type StaticKeyRecord,
 } from "./static-keys.js";
 export {
+  AuthUnavailableError,
   composeTokenVerifiers,
   createExternalJwtVerifier,
   createProtectedResourceMetadataRouter,
+  resolveDevJwtAuth,
   strictBearerHeaderMiddleware,
+  withExpectedSubject,
+  type DevJwtAuthConfig,
   type ExternalJwtVerifierOptions,
   type ProtectedResourceMetadataOptions,
+  type ResolveDevJwtAuthOptions,
 } from "./verifier.js";

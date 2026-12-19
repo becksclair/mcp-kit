@@ -28,7 +28,7 @@ In a consuming repository (use HTTPS + a pinned tag or commit SHA so GitHub Acti
 ```json
 {
   "dependencies": {
-    "@heliasar/mcp-kit": "git+https://github.com/becksclair/mcp-kit.git#v0.1.4"
+    "@heliasar/mcp-kit": "git+https://github.com/becksclair/mcp-kit.git#v0.1.5"
   }
 }
 ```
@@ -97,6 +97,10 @@ auth: {
 ```
 
 The server validates audience-bound JWTs and publishes the expected `iss` in RFC 9728 metadata by default. String issuers match exactly. `new URL("https://auth.example.com")` selects the bare origin shown above. If the issuer includes the root slash, pass `"https://auth.example.com/"` as a string. A URL with a path keeps its serialized path, including any trailing slash.
+
+Optional verifier guards: `expectedSubject` requires an exact `sub` claim, `requireKid` requires a non-empty `kid` header (defaults to true for remote JWKS), and `withExpectedSubject(verifier, subject)` wraps any verifier with the same check. JWKS/network failures reject with `AuthUnavailableError`, which `/mcp` answers as `503 temporarily_unavailable` with `Retry-After: 5`; `composeTokenVerifiers` never falls back on it. For local development, `resolveDevJwtAuth` reads `MCP_DEV_JWKS_URL` (or a custom `envVar`) and returns a validated `mode: "external-jwt"` config only for exact loopback `http://127.0.0.1:<port>` / `http://[::1]:<port>` origins and numeric loopback JWKS URLs.
+
+Additional HTTP options on `createMcpHttpApp`: `sameOrigin` (optionally `{ excludePaths }`) requires the exact public `Origin` and answers `403 forbidden_origin` otherwise; `healthCheck` replaces the `/healthz` body/status while keeping `Cache-Control: no-store`; `requestTimeoutMs` answers `504 request_timeout` if a response has not started. Request logs include `clientLabel` (`"openai"`, `"grok"`, or `"other"`) and `503 server_busy` responses set `Retry-After: 1`.
 
 ### 3. Shared Oxlint semantic-spacing plugin
 
@@ -167,6 +171,8 @@ const runtime = createMcpHttpApp({
 await serveMcpApp(runtime, { port: 8787 });
 ```
 
+`serveWidgetAssets` also accepts a `() => readonly string[]` getter for `entryAssets`, only remaps stale entry paths that do not exist as regular files inside `assetDir`, and sets `immutable` only for hashed non-HTML assets (`no-cache` for HTML and unhashed files). The widget module also exports `WIDGET_MIME_TYPE` (`text/html;profile=mcp-app`), `buildUiResource({ uri, html, meta?, mimeType? })` for `ui://` resources, and `createWidgetHtmlLoader({ filePath, liveReload?, transform? })` for cached or live-reloading widget HTML.
+
 Read the resource from another terminal. Both asset URLs should start with `http://127.0.0.1:8787/ui/assets/`. The CSP metadata uses just the origin.
 
 ```bash
@@ -185,7 +191,7 @@ It is Bun-only development tooling, shipped as TypeScript source. It works from 
 ```json
 {
   "devDependencies": {
-    "@heliasar/mcp-kit": "github:becksclair/mcp-kit#v0.1.4",
+    "@heliasar/mcp-kit": "github:becksclair/mcp-kit#v0.1.5",
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "@modelcontextprotocol/client": "2.4.0",
     "@types/bun": "1.4.5"
