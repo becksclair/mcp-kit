@@ -1,7 +1,10 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import assert from "node:assert/strict";
 import { parseArgs } from "node:util";
-import { runConnectorSmoke } from "../dist/smoke/index.js";
+
+const { runConnectorSmoke } = await import(
+  typeof Bun !== "undefined" ? "../src/smoke/index.ts" : "../dist/smoke/index.js"
+);
 
 const { values } = parseArgs({
   options: {

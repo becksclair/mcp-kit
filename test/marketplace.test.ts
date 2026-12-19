@@ -389,3 +389,51 @@ test("rejects symlinks in bundle and marketplace destinations", async () => {
 
   await expect(readPluginFiles(options)).rejects.toThrow(/regular file/);
 });
+
+test("explicit --marketplace-dir --push refuses unrelated unpushed commits and stale checkouts", async () => {
+  const { root, marketplaceDir, options } = fixture();
+  const remote = join(root, "remote.git");
+  git(root, "clone", "--bare", "-q", marketplaceDir, remote);
+  git(marketplaceDir, "remote", "add", "origin", remote);
+
+  // Unrelated unpushed commit must be refused without mutating or pushing.
+  put(marketplaceDir, "unrelated.txt", "do not push");
+  git(marketplaceDir, "add", "unrelated.txt");
+  git(marketplaceDir, "commit", "-qm", "unrelated local commit");
+
+  await expect(publishMarketplace({ ...options, push: true })).rejects.toThrow(
+    /unrelated unpushed commit/,
+  );
+  expect(git(remote, "ls-tree", "-r", "--name-only", "HEAD")).not.toContain("unrelated.txt");
+
+  // Reset to origin/main, advance remote, and ensure stale checkout is refused before mutating.
+  git(marketplaceDir, "reset", "--hard", "origin/main");
+  const other = join(root, "other");
+  git(root, "clone", "-q", remote, other);
+  put(other, "remote-only.txt", "ahead on remote");
+  git(other, "add", "remote-only.txt");
+  git(other, "commit", "-qm", "advance remote");
+  git(other, "push", "-q", "origin", "HEAD:main");
+
+  await expect(publishMarketplace({ ...options, push: true })).rejects.toThrow(/stale/);
+  expect(git(marketplaceDir, "status", "--porcelain")).toBe("");
+
+  // Merge commit introducing an unrelated file must also be rejected.
+  git(marketplaceDir, "pull", "--ff-only", "-q", "origin", "main");
+  git(marketplaceDir, "checkout", "-qb", "side");
+  put(marketplaceDir, "merged-unrelated.txt", "sneaky");
+  git(marketplaceDir, "add", "merged-unrelated.txt");
+  git(marketplaceDir, "commit", "-qm", "side commit");
+  git(marketplaceDir, "checkout", "-q", "main");
+  git(marketplaceDir, "merge", "--no-ff", "-qm", "merge side", "side");
+
+  await expect(publishMarketplace({ ...options, push: true })).rejects.toThrow(/unrelated/);
+
+  // Pushing to a brand-new remote branch works when the branch does not exist yet.
+  git(marketplaceDir, "reset", "--hard", "origin/main");
+  await publishMarketplace({ ...options, branch: "preview", push: true });
+
+  expect(git(remote, "rev-parse", "refs/heads/preview")).toBe(
+    git(marketplaceDir, "rev-parse", "HEAD"),
+  );
+});

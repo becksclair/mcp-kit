@@ -85,8 +85,12 @@ test("standalone tooling is packaged without polluting the root", async () => {
 
   assert.equal(manifest.exports["./marketplace"].import, "./src/marketplace/index.ts");
 
-  for (const dir of ["bin", "src/marketplace", "src/smoke/client.ts"])
+  for (const dir of ["bin", "src/marketplace", "src/smoke", "src/conformance"])
     assert.ok(manifest.files.includes(dir));
+
+  assert.equal(manifest.exports["./smoke"].bun, "./src/smoke/index.ts");
+  assert.equal(manifest.exports["./conformance"].bun, "./src/conformance/index.ts");
+
   for (const name of ["smoke-connector", "publish-marketplace"]) {
     assert.equal(manifest.bin[name], "bin/" + name + ".mjs");
     assert.match(readFileSync(manifest.bin[name], "utf8"), /^#!\/usr\/bin\/env (node|bun)/);

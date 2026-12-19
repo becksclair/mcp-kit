@@ -416,6 +416,9 @@ on:
     branches: [main]
   release:
     types: [published]
+concurrency:
+  group: heliasar-marketplace-example-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   publish:
     uses: becksclair/mcp-kit/.github/workflows/publish-marketplace-plugin.yml@<40-char-commit-sha>
