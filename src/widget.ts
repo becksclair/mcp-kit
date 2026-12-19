@@ -260,6 +260,11 @@ export function serveWidgetAssets(options: ServeWidgetAssetsOptions): Router {
       return;
     }
 
+    if (lookupAssetPath(options.assetDir, current) !== "inside") {
+      res.status(404).end();
+      return;
+    }
+
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile(current, { root: options.assetDir, cacheControl: false });
   };

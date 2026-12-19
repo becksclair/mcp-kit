@@ -934,6 +934,10 @@ describe("createMcpHttpApp + serveMcpApp", () => {
           downstreamRan = true;
           res.json({ ok: true });
         });
+        app.get("/late-write", async (_req, res) => {
+          await new Promise((resolve) => setTimeout(resolve, 70));
+          res.json({ late: true });
+        });
       },
     });
     const running = await serveMcpApp(runtime, {
@@ -943,7 +947,7 @@ describe("createMcpHttpApp + serveMcpApp", () => {
     });
 
     try {
-      const [healthRes, authRes, mcpRes] = await Promise.all([
+      const [healthRes, authRes, mcpRes, lateRes] = await Promise.all([
         fetch(`${running.url}/healthz`),
         fetch(`${running.url}/protected`, { headers: { Authorization: "Bearer slow-auth" } }),
         fetch(`${running.url}/mcp`, {
@@ -954,11 +958,14 @@ describe("createMcpHttpApp + serveMcpApp", () => {
           },
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
         }),
+        fetch(`${running.url}/late-write`),
       ]);
 
       assert.equal(healthRes.status, 504);
       assert.equal(authRes.status, 504);
       assert.equal(mcpRes.status, 504);
+      assert.equal(lateRes.status, 504);
+      assert.deepEqual(await lateRes.json(), { error: "request_timeout" });
 
       await new Promise((resolve) => setTimeout(resolve, 120));
 

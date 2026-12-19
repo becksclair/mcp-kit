@@ -191,7 +191,7 @@ export function createSecurityHeadersMiddleware(isHttps: boolean): RequestHandle
 
 const defaultErrorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
   if (res.headersSent) {
-    res.destroy();
+    if (!res.writableEnded) res.destroy();
     return;
   }
 

@@ -239,6 +239,14 @@ describe("widget helpers", () => {
       assert.equal(escapeRes.status, 404);
       assert.ok(!escapeText.includes("outside-secret"));
 
+      symlinkSync(join(root, "secret.js"), join(assetDir, "assets", "bad-NEW12345.js"));
+      entryAssets = ["assets/bad-NEW12345.js"];
+      const remappedEscapeRes = await fetch(`${running.url}/ui/assets/bad-OLD12345.js`);
+      const remappedEscapeText = await remappedEscapeRes.text();
+
+      assert.equal(remappedEscapeRes.status, 404);
+      assert.ok(!remappedEscapeText.includes("outside-secret"));
+
       for (const traversalPath of ["/ui/assets/..%2f..%2fsecret.js", "/ui/..%2fsecret.js"]) {
         const response = await fetch(`${running.url}${traversalPath}`);
         const text = await response.text();
