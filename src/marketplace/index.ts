@@ -248,6 +248,34 @@ function commitAndPush(
   return undefined;
 }
 
+function assertSafeExplicitPush(root: string, branch: string, pluginPrefix: string) {
+  git(root, "fetch", "--no-tags", "--", "origin", branch);
+  const behind = git(root, "rev-list", "--count", "HEAD..FETCH_HEAD");
+
+  assert.equal(
+    behind,
+    "0",
+    `Refusing to push stale --marketplace-dir (behind origin/${branch} by ${behind} commits)`,
+  );
+
+  const aheadRaw = git(root, "rev-list", "FETCH_HEAD..HEAD");
+  if (!aheadRaw) return;
+
+  for (const commit of aheadRaw.split("\n").filter(Boolean)) {
+    const changed = git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", commit)
+      .split("\n")
+      .filter(Boolean);
+    const allowed = changed.every(
+      (file) => file === catalogPath || file === "README.md" || file.startsWith(pluginPrefix + "/"),
+    );
+
+    assert(
+      allowed,
+      `Refusing to push --marketplace-dir with unrelated unpushed commit ${commit.slice(0, 12)}`,
+    );
+  }
+}
+
 export async function publishMarketplace(options: PublishOptions) {
   if (options.packCommand && !options.dryRun) execSync(options.packCommand, { stdio: "inherit" });
   const bundle = prepareMarketplaceBundle(
@@ -282,6 +310,8 @@ export async function publishMarketplace(options: PublishOptions) {
         "",
         "Expected marketplace repository root",
       );
+    if (!temp && options.push && !options.dryRun)
+      assertSafeExplicitPush(root, branch, "plugins/" + bundle.name);
     for (let attempt = 1; ; attempt++) {
       const { paths, changes, updates, version } = plan(root, bundle, {
         ...options,
