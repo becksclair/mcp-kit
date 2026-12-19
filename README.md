@@ -18,6 +18,9 @@ Every module is opt-in—import only what your server needs, with zero native SQ
 | `@heliasar/mcp-kit/dev-host`       | Development only, Bun only: loopback MCP host (`startDevHost`) and connector dev runner (`runDev`, `startDevRunner`) that sign per-call JWTs from an ephemeral Ed25519 JWKS, preview `ui://` widgets in MCP Apps and `window.openai` dialects, watch widgets, and tear down child processes cleanly. Shipped as source; not re-exported from the root. See [section 5](#5-preview-widgets-with-the-loopback-dev-host). |
 | `@heliasar/mcp-kit/dev-jwks`       | Development/test only (Node and Bun, plain ESM, no build step): ephemeral Ed25519 signing key (`createSigningKey`) and loopback `/keys` JWKS server (`startJwksServer`) for connector integration tests. Not re-exported from the root.                                                                                                                                                                                |
 | `@heliasar/mcp-kit/plugin`         | Development only, Bun only: schema-validating, symlink-rejecting, byte-verified `.tar.gz` plugin packer (`packPlugin`) with optional extensions-stripped archive output. Shipped as source; not re-exported from the root. See [section 6](#6-pack-and-verify-plugin-archives).                                                                                                                                        |
+| `@heliasar/mcp-kit/marketplace`    | Bun publisher and bundle preparation.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `@heliasar/mcp-kit/conformance`    | Runner-independent assertions for connector integration tests.                                                                                                                                                                                                                                                                                                                                                         |
+| `@heliasar/mcp-kit/smoke`          | Node post-deploy checks.                                                                                                                                                                                                                                                                                                                                                                                               |
 
 ## Setup
 
@@ -28,7 +31,7 @@ In a consuming repository (use HTTPS + a pinned tag or commit SHA so GitHub Acti
 ```json
 {
   "dependencies": {
-    "@heliasar/mcp-kit": "git+https://github.com/becksclair/mcp-kit.git#v0.1.5"
+    "@heliasar/mcp-kit": "git+https://github.com/becksclair/mcp-kit.git#v0.2.0"
   }
 }
 ```
@@ -191,7 +194,7 @@ It is Bun-only development tooling, shipped as TypeScript source. It works from 
 ```json
 {
   "devDependencies": {
-    "@heliasar/mcp-kit": "github:becksclair/mcp-kit#v0.1.5",
+    "@heliasar/mcp-kit": "github:becksclair/mcp-kit#v0.2.0",
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "@modelcontextprotocol/client": "2.4.0",
     "@types/bun": "1.4.5"
@@ -368,3 +371,82 @@ const { outputs } = await packPlugin({
 
 for (const output of outputs) console.log(output);
 ```
+
+Pass `skillValidation` to `packPlugin` to check the packed skills and Markdown references before writing, or call the validator directly:
+
+```ts
+import { validateSkillContracts } from "@heliasar/mcp-kit/plugin";
+
+validateSkillContracts({
+  skills: { "skills/search/SKILL.md": "Use `find_items` and read structuredContent.items." },
+  tools: [
+    {
+      name: "find_items",
+      inputSchema: { type: "object", properties: { query: { type: "string" } } },
+      outputFields: ["items"],
+      requiredScopes: ["read"],
+    },
+  ],
+  oauth: { baseScopes: ["read"], defaultScopes: ["read"] },
+});
+```
+
+Use inline `tool_name({"query":"example"})`, or a fenced JSON object beneath the tool name or containing `tool` and `arguments`. Schemas can be Zod or JSON Schema (types, required keys, additional properties and array items). List non-tool identifiers in `allowedIdentifierTokens`. The default private-host, filesystem and credential checks can be replaced with `forbiddenPatterns`. Document confirmation or preview before execution for destructive or confirmation-required tools.
+
+### 7. Publish from any connector language
+
+Run the Bun CLI from a kit checkout; no kit install or TypeScript runtime is needed in the connector. Use the **original ChatGPT archive**, not the stripped secondary output. Alternatively pass a staged directory containing the same files.
+
+```sh
+bun /path/to/mcp-kit/bin/publish-marketplace.mjs --archive dist/example.tar.gz \
+  --marketplace-dir ../heliasar-marketplace --dry-run
+bun /path/to/mcp-kit/bin/publish-marketplace.mjs --plugin-dir staging \
+  --marketplace-dir ../heliasar-marketplace --push
+```
+
+`--config publish.json` accepts `packCommand`, one of `archive` or `pluginDir`, `category`, `allowPrerelease`, `repoUrl` and `branch`. CLI flags take precedence. Paths are relative to the caller's working directory. A trusted `--pack-command` runs first (default staging directory: current directory). Dry runs skip packing and report the existing artifact's planned changes without writing to the checkout. **Without a marketplace directory, publication uses a temporary clone and pushes automatically** unless dry-running. With a directory, it commits only the managed files and pushes only on request. Use a dedicated checkout: publication owns the plugin subtree, catalog and README.
+
+`publishMarketplace(options)` filters Overseer's allowlist, moves server OAuth details to `extensions.overseer.mcpAuth`, and rejects missing relative icons. Prereleases require `--allow-prerelease`. The catalog records the transformed SHA-256 digest excluding the manifest version, plus source repository and commit when available (override with `--source-repo` and `--source-commit`). Unchanged bundles keep their version unless explicitly upgraded; changed bundles automatically advance the patch when needed.
+
+Example caller workflow (the environment must provide access to the marketplace deploy key):
+
+```yaml
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+jobs:
+  publish:
+    uses: becksclair/mcp-kit/.github/workflows/publish-marketplace-plugin.yml@<40-char-commit-sha>
+    with:
+      kit_ref: <40-char-commit-sha>
+      setup_command: bun install --frozen-lockfile
+      pack_command: bun run plugin
+      archive: dist/example.tar.gz
+    secrets:
+      HELIASAR_MARKETPLACE_DEPLOY_KEY: ${{ secrets.HELIASAR_MARKETPLACE_DEPLOY_KEY }}
+```
+
+Set `guard_paths` to the space-separated inputs affecting your artifact: stable releases must match those paths on main. Packing runs in a separate unprivileged job with no deploy-key access, and publishing runs on a clean runner pinned to the immutable 40-character `kit_ref` SHA.
+
+### 8. Conformance and post-deploy checks
+
+Import assertions from `@heliasar/mcp-kit/conformance` in any test runner:
+
+- `assertOAuthDiscoveryAndAuth` checks metadata and calls your read/write probe with both tokens. Use a disposable fixture; this is **not** a production check.
+- `assertToolContracts(list, results)` checks the list byte budget, schemas, annotations and sample structured outputs.
+- `assertMarketplaceArchiveCompatibility(chat, market)` compares maps of paths to buffers. `assertMarketplaceSkillUpgrade(before, after, repeat, path, expected)` checks three publication snapshots (publisher results plus installed file maps).
+- `assertWidgetLayoutConformance` checks measured inline dimensions, theme samples and mode transitions. `assertUntrustedDataGuard` verifies an injection sentinel stays inside marked data and no unexpected calls occurred.
+
+After deployment, run `runConnectorSmoke(options)` from `@heliasar/mcp-kit/smoke` or the installed CLI:
+
+```sh
+smoke-connector --base-url https://example.org --mcp-path /mcp \
+  --private-paths /healthz --icon-paths /logo.png --check-auth-server
+# With SMOKE_BEARER_TOKEN set to a read-only token:
+smoke-connector --base-url https://example.org --read-tool find_items \
+  --read-args-json '{"query":"example"}' --widget-uri ui://example/index.html
+```
+
+Paths are comma-separated. Public checks verify the Bearer challenge, protected-resource metadata, 404 for private paths (default `/healthz`), supplied PNGs and optionally authorization-server discovery. A token enables initialization and tool listing. Only specify a trusted read tool: the runner requires explicit `readOnlyHint: true` and `destructiveHint: false`. Widget checks verify CSP and same-origin asset responses. Prefer the environment variable over `--bearer-token` to avoid exposing secrets in process listings.

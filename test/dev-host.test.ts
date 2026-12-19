@@ -128,8 +128,9 @@ describe("dev host", () => {
   });
 
   test("rejects foreign origins, cross-site fetches, other Host headers and unknown scopes", async () => {
+    const endpoint = new URL("api/mcp", host.url);
     const post = (headers: Record<string, string>, scopes = ["read"]) =>
-      fetch(new URL("api/mcp", host.url), {
+      fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify({ method: "tools/list", params: {}, scopes }),

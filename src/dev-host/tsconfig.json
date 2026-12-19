@@ -1,7 +1,7 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
-    "rootDir": ".",
+    "rootDir": "..",
     "lib": ["es2024"],
     "types": ["bun"],
     "noEmit": true,

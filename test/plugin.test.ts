@@ -76,6 +76,32 @@ function makePluginFixture() {
 }
 
 describe("packPlugin", () => {
+  test("optionally checks packed skill contracts before writing", async () => {
+    const root = makePluginFixture();
+    try {
+      writeFileSync(
+        join(root, "skills/alpha/SKILL.md"),
+        "---\nname: alpha\ndescription: First skill.\n---\n\n# Alpha\n\nUse `ping_service`.\n",
+      );
+      const options = {
+        root,
+        serverName: "example",
+        expectedUrl: "https://example.test/mcp",
+        skills: ["alpha"],
+        icon: "assets/icon.png",
+        output: "target/plugin.tar.gz",
+      };
+
+      await expect(packPlugin({ ...options, skillValidation: { tools: [] } })).rejects.toThrow(
+        /unknown tool ping_service/,
+      );
+      expect(await Bun.file(join(root, options.output)).exists()).toBe(false);
+
+      await packPlugin({ ...options, skillValidation: { tools: [{ name: "ping_service" }] } });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   test("packs only listed regular files, runs assertions, and optionally writes a stripped-extensions archive", async () => {
     const root = makePluginFixture();
 

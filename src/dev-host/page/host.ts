@@ -661,6 +661,8 @@ async function mount(current: Display, run: number): Promise<void> {
 
     return {};
   };
+  // AppBridge exposes a request handler, not an EventTarget.
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener
   bridge.onmessage = async () => ({});
   bridge.onupdatemodelcontext = async () => ({});
   bridge.onrequestdisplaymode = async ({ mode }) => {
@@ -1144,11 +1146,15 @@ function showGettingStarted(): void {
     ui.startText.textContent =
       "Run a saved scenario, or pick a tool on the left to fill in its arguments.";
     ui.startAction.textContent = `Run ${scenario.label ?? scenario.id}`;
+    // Replace the previous selection's action rather than accumulating listeners.
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener
     ui.startAction.onclick = () => void runScenario(scenario);
     ui.startAction.hidden = false;
   } else if (tool) {
     ui.startText.textContent = "Pick a tool on the left to fill in its arguments and call it.";
     ui.startAction.textContent = `Open ${tool.title ?? tool.name}`;
+    // Replace the previous selection's action rather than accumulating listeners.
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener
     ui.startAction.onclick = () => selectTool(tool);
     ui.startAction.hidden = false;
   } else {
@@ -1272,7 +1278,7 @@ function bindControls(): void {
 
 function listen(): void {
   const events = new EventSource("/api/events");
-  events.onmessage = (event) => {
+  events.addEventListener("message", (event) => {
     const message = JSON.parse(String(event.data)) as { type?: string; mcpUrl?: string };
     if (message.type === "connected") {
       host!.connected = true;
@@ -1284,7 +1290,7 @@ function listen(): void {
     } else if (message.type === "reload" && routed) {
       void remount("reload requested");
     }
-  };
+  });
   // A connect() broadcast can land before the stream opens; resync from the state endpoint.
   events.addEventListener("open", async () => {
     const state = (await fetch("/api/state")

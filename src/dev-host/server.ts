@@ -1,4 +1,4 @@
-import { McpRequestError, McpSession, McpTimeoutError } from "./client.js";
+import { McpRequestError, McpSession, McpTimeoutError } from "../smoke/client.js";
 import { createSigningKey } from "./keys.mjs";
 import { sandboxProxyHtml } from "./sandbox.js";
 
@@ -183,6 +183,7 @@ export async function startDevHost(options: DevHostOptions): Promise<DevHost> {
         current.url,
         () => key.sign(current.audience, granted),
         options.requestTimeoutMs,
+        "mcp-kit-dev-host",
       );
       sessions.set(selection, session);
     }
