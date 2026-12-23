@@ -33,7 +33,7 @@ afterEach(() => {
 });
 const catalog = ".agents/plugins/marketplace.json";
 const skill = "skills/example/SKILL.md";
-const auth = { type: "oauth", baseScopes: ["read"] };
+const auth = { type: "oauth", baseScopes: ["read"], defaultScopes: ["read", "write"] };
 const manifest = {
   name: "example",
   description: "Example",
@@ -213,10 +213,11 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
   put(marketplaceDir, catalog, {
     name: "Market",
     interface: { displayName: "My Market" },
-    plugins: [local("native"), local("skills-only"), remote],
+    plugins: [local("native"), local("skills-only"), local("unscoped"), remote],
   });
   put(marketplaceDir, "plugins/native/.claude-plugin/plugin.json", { name: "native" });
   put(marketplaceDir, "plugins/native/mcp.json", config);
+  put(marketplaceDir, "plugins/unscoped/mcp.json", config);
   put(marketplaceDir, claude, {
     owner: { name: "Kept" },
     plugins: [
@@ -241,12 +242,26 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
       { name: "native", category: "coding", source: "./plugins/native" },
       { name: "skills-only", category: "coding", source: "./plugins/skills-only" },
       {
+        name: "unscoped",
+        category: "coding",
+        source: "./plugins/unscoped",
+        mcpServers: "./mcp.json",
+      },
+      {
         name: "example",
         description: "Example",
         version: "1.2.3",
         category: "productivity",
         source: "./plugins/example",
-        mcpServers: "./mcp.json",
+        // Claude Code otherwise asks only for the scope the server's first refusal names.
+        mcpServers: {
+          one: {
+            type: "streamable-http",
+            url: "https://example.org/mcp",
+            oauth: { scopes: "read write" },
+          },
+          two: { url: "https://example.org/other", headers: { Hello: "World" } },
+        },
       },
       { name: "own", source: "./own" },
       { name: "remote", source: { source: "github", repo: "x/remote" } },
@@ -260,7 +275,7 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
   const repaired = await publishMarketplace(options);
 
   expect(repaired).toMatchObject({ version: "1.2.3", changes: ["A " + claude] });
-  expect(read().plugins).toEqual(saved.plugins.slice(0, 3));
+  expect(read().plugins).toEqual(saved.plugins.slice(0, 4));
   expect((await publishMarketplace(options)).changes).toEqual([]);
 
   // Without a name there is nothing to write, so an edit in progress stays uncommitted.
