@@ -218,7 +218,10 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
   put(marketplaceDir, "plugins/native/mcp.json", config);
   put(marketplaceDir, claude, {
     owner: { name: "Kept" },
-    plugins: [{ name: "own", source: "./own" }],
+    plugins: [
+      { name: "own", source: "./own" },
+      { name: "remote", source: "./remote" },
+    ],
   });
   git(marketplaceDir, "add", ".");
   git(marketplaceDir, "commit", "-qm", "catalogs");
@@ -243,8 +246,19 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
         mcpServers: "./mcp.json",
       },
       { name: "own", source: "./own" },
+      { name: "remote", source: "./remote" },
     ],
   });
+
+  // Upgrading the publisher must reach plugins that have nothing new to publish.
+  const saved = read();
+  git(marketplaceDir, "rm", "-q", claude);
+  git(marketplaceDir, "commit", "-qm", "no Claude catalog");
+  const repaired = await publishMarketplace(options);
+
+  expect(repaired).toMatchObject({ version: "1.2.3", changes: ["A " + claude] });
+  expect(read().plugins).toEqual(saved.plugins.slice(0, 3));
+  expect((await publishMarketplace(options)).changes).toEqual([]);
 });
 
 test("dry run skips commands and writes, scoped commits recover interrupted writes and pushes", async () => {

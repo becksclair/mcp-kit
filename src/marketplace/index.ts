@@ -141,8 +141,6 @@ function claudeCatalog(
   catalog: { name?: string; interface?: { displayName?: string }; plugins: CatalogEntry[] },
   has: (path: string) => boolean,
 ) {
-  const shared = new Set(catalog.plugins.map(({ name }) => name));
-  const own = ((current.plugins ?? []) as CatalogEntry[]).filter(({ name }) => !shared.has(name));
   const label = catalog.interface?.displayName ?? catalog.name;
   const plugins = catalog.plugins.flatMap(({ name, description, version, category, source }) => {
     const path = typeof source === "string" ? source : source.path;
@@ -160,6 +158,8 @@ function claudeCatalog(
       },
     ];
   });
+  const shared = new Set(plugins.map(({ name }) => name));
+  const own = ((current.plugins ?? []) as CatalogEntry[]).filter(({ name }) => !shared.has(name));
   return {
     name: catalog.name,
     owner: { name: label },
@@ -189,6 +189,25 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
   const paths = [prefix, catalogPath, claudeCatalogPath, "README.md"];
   const readme = readFileSync(regularPath(root, "README.md"));
   const nextCategory = opts.category ?? bundle.category ?? existing?.category ?? "Productivity";
+  const changes: string[] = [];
+  function update(path: string, before: Buffer | undefined, after: Buffer | null) {
+    if (after && before?.equals(after)) return;
+
+    updates.set(path, after);
+    changes.push(`${after ? (before ? "M" : "A") : "D"} ${path}`);
+  }
+  function updateClaude() {
+    if (!catalog.name) return;
+
+    const claudeFile = regularPath(root, claudeCatalogPath);
+    const claudeBytes = existsSync(claudeFile) ? readFileSync(claudeFile) : undefined;
+    const has = (path: string) =>
+      path.startsWith(`./${prefix}/`)
+        ? files.has(path.slice(prefix.length + 3))
+        : existsSync(join(root, path));
+    const current = claudeBytes ? JSON.parse(claudeBytes.toString()) : {};
+    update(claudeCatalogPath, claudeBytes, jsonBytes(claudeCatalog(current, catalog, has)));
+  }
   if (existing && previous !== undefined) {
     validateVersion(previous, true);
     const catalogDigest = existing.provenance?.contentDigest;
@@ -204,7 +223,8 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
         diskVersion === previous &&
         categoryMatches
       ) {
-        return { version: previous, updates, paths, changes: [] };
+        updateClaude();
+        return { version: previous, updates, paths, changes };
       }
 
       if (catalogMatches || legacyConsistent) {
@@ -229,13 +249,6 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
     },
   };
   catalog.plugins[index < 0 ? catalog.plugins.length : index] = entry;
-  const changes: string[] = [];
-  function update(path: string, before: Buffer | undefined, after: Buffer | null) {
-    if (after && before?.equals(after)) return;
-
-    updates.set(path, after);
-    changes.push(`${after ? (before ? "M" : "A") : "D"} ${path}`);
-  }
   for (const path of original.keys()) {
     if (!files.has(path)) update(prefix + "/" + path, original.get(path), null);
   }
@@ -248,16 +261,7 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
   }
   // Write the digest last so a retry cannot mistake a partial install for a completed one.
   update("README.md", readme, Buffer.from(renderReadme(readme.toString(), bundle)));
-  if (catalog.name) {
-    const claudeFile = regularPath(root, claudeCatalogPath);
-    const claudeBytes = existsSync(claudeFile) ? readFileSync(claudeFile) : undefined;
-    const has = (path: string) =>
-      path.startsWith(`./${prefix}/`)
-        ? files.has(path.slice(prefix.length + 3))
-        : existsSync(join(root, path));
-    const current = claudeBytes ? JSON.parse(claudeBytes.toString()) : {};
-    update(claudeCatalogPath, claudeBytes, jsonBytes(claudeCatalog(current, catalog, has)));
-  }
+  updateClaude();
   update(catalogPath, catalogBytes, jsonBytes(catalog));
   return { version, updates, paths, changes };
 }
