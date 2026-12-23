@@ -209,15 +209,29 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
   const { marketplaceDir, options } = fixture();
   const claude = ".claude-plugin/marketplace.json";
   const read = () => JSON.parse(readFileSync(join(marketplaceDir, claude), "utf8"));
+  const scoped = {
+    type: "streamable-http",
+    url: "https://example.org/mcp",
+    oauth: { scopes: "read write" },
+  };
   const remote = { name: "remote", source: { source: "git-subdir", url: "x", path: "./sub" } };
   put(marketplaceDir, catalog, {
     name: "Market",
     interface: { displayName: "My Market" },
-    plugins: [local("native"), local("skills-only"), local("unscoped"), remote],
+    plugins: [local("native"), local("skills-only"), local("unscoped"), local("older"), remote],
   });
   put(marketplaceDir, "plugins/native/.claude-plugin/plugin.json", { name: "native" });
   put(marketplaceDir, "plugins/native/mcp.json", config);
-  put(marketplaceDir, "plugins/unscoped/mcp.json", config);
+  put(marketplaceDir, "plugins/unscoped/mcp.json", {
+    mcpServers: {
+      one: {
+        url: "https://example.org",
+        extensions: { "com.openai": { auth: { defaultScopes: [] } } },
+      },
+    },
+  });
+  // Published before scopes moved into plugin.json.
+  put(marketplaceDir, "plugins/older/mcp.json", { mcpServers: { one: config.mcpServers.one } });
   put(marketplaceDir, claude, {
     owner: { name: "Kept" },
     plugins: [
@@ -248,6 +262,12 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
         mcpServers: "./mcp.json",
       },
       {
+        name: "older",
+        category: "coding",
+        source: "./plugins/older",
+        mcpServers: { one: scoped },
+      },
+      {
         name: "example",
         description: "Example",
         version: "1.2.3",
@@ -255,11 +275,7 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
         source: "./plugins/example",
         // Claude Code otherwise asks only for the scope the server's first refusal names.
         mcpServers: {
-          one: {
-            type: "streamable-http",
-            url: "https://example.org/mcp",
-            oauth: { scopes: "read write" },
-          },
+          one: scoped,
           two: { url: "https://example.org/other", headers: { Hello: "World" } },
         },
       },
@@ -275,7 +291,7 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
   const repaired = await publishMarketplace(options);
 
   expect(repaired).toMatchObject({ version: "1.2.3", changes: ["A " + claude] });
-  expect(read().plugins).toEqual(saved.plugins.slice(0, 4));
+  expect(read().plugins).toEqual(saved.plugins.slice(0, 5));
   expect((await publishMarketplace(options)).changes).toEqual([]);
 
   // Without a name there is nothing to write, so an edit in progress stays uncommitted.

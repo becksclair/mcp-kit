@@ -176,19 +176,27 @@ function claudeCatalog(
   };
 }
 
+interface Server {
+  oauth?: { scopes: string };
+  extensions?: Record<string, { auth?: { defaultScopes?: string[] } }>;
+}
+
 /** Without `oauth`, Claude Code asks only for the scope that a server's first refusal names. */
 function claudeServers(path: string, read: ReadFile) {
   const manifest = JSON.parse(read(path + "/plugin.json")?.toString() ?? "{}");
-  const auth: Record<string, { defaultScopes?: string[] }> =
-    manifest.extensions?.overseer?.mcpAuth ?? {};
-  if (!Object.values(auth).some(({ defaultScopes }) => defaultScopes)) return "./mcp.json";
-
+  const lifted = manifest.extensions?.overseer?.mcpAuth;
   const { mcpServers } = JSON.parse(read(path + "/mcp.json")!.toString());
-  for (const [key, { defaultScopes }] of Object.entries(auth)) {
-    if (defaultScopes && mcpServers[key])
-      mcpServers[key].oauth = { scopes: defaultScopes.join(" ") };
+  let pinned = false;
+  for (const [key, server] of Object.entries<Server>(mcpServers)) {
+    // Plugins published before scopes moved to plugin.json still declare them here.
+    const auth = lifted?.[key] ?? server.extensions?.["com.openai"]?.auth;
+    delete server.extensions;
+    if (!auth?.defaultScopes?.length) continue;
+
+    server.oauth = { scopes: auth.defaultScopes.join(" ") };
+    pinned = true;
   }
-  return mcpServers;
+  return pinned ? mcpServers : "./mcp.json";
 }
 
 function plan(root: string, bundle: Bundle, opts: PublishOptions) {
