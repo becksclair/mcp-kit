@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, execSync, spawnSync } from "node:child_process";
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -40,6 +41,7 @@ export interface PublishOptions {
 }
 
 const catalogPath = ".agents/plugins/marketplace.json";
+const claudeCatalogPath = ".claude-plugin/marketplace.json";
 type Bundle = ReturnType<typeof prepareMarketplaceBundle>;
 
 function regularPath(root: string, path: string) {
@@ -122,6 +124,51 @@ function renderReadme(current: string, bundle: Bundle) {
   return lines.join("\n");
 }
 
+interface CatalogEntry {
+  name: string;
+  description?: string;
+  version?: string;
+  category?: string;
+  source: string | { path?: string };
+}
+
+/**
+ * Claude Code reads its own catalog and looks for a plugin's servers in .mcp.json, so each entry
+ * points it at the portable mcp.json. Entries that only this catalog has are kept.
+ */
+function claudeCatalog(
+  current: Record<string, unknown>,
+  catalog: { name?: string; interface?: { displayName?: string }; plugins: CatalogEntry[] },
+  has: (path: string) => boolean,
+) {
+  const shared = new Set(catalog.plugins.map(({ name }) => name));
+  const own = ((current.plugins ?? []) as CatalogEntry[]).filter(({ name }) => !shared.has(name));
+  const label = catalog.interface?.displayName ?? catalog.name;
+  const plugins = catalog.plugins.flatMap(({ name, description, version, category, source }) => {
+    const path = typeof source === "string" ? source : source.path;
+    if (!path?.startsWith("./")) return [];
+
+    const portable = has(path + "/mcp.json") && !has(path + "/.claude-plugin/plugin.json");
+    return [
+      {
+        name,
+        description,
+        version,
+        category: category?.toLowerCase(),
+        source: path,
+        ...(portable && { mcpServers: "./mcp.json" }),
+      },
+    ];
+  });
+  return {
+    name: catalog.name,
+    owner: { name: label },
+    description: `${label} plugins`,
+    ...current,
+    plugins: [...plugins, ...own],
+  };
+}
+
 function plan(root: string, bundle: Bundle, opts: PublishOptions) {
   const { name, files, manifest } = bundle;
   const prefix = "plugins/" + name;
@@ -139,7 +186,7 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
   const previous = existing?.version ?? diskVersion;
   let version = bundle.version;
   const updates = new Map<string, Buffer | null>();
-  const paths = [prefix, catalogPath, "README.md"];
+  const paths = [prefix, catalogPath, claudeCatalogPath, "README.md"];
   const readme = readFileSync(regularPath(root, "README.md"));
   const nextCategory = opts.category ?? bundle.category ?? existing?.category ?? "Productivity";
   if (existing && previous !== undefined) {
@@ -201,6 +248,16 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
   }
   // Write the digest last so a retry cannot mistake a partial install for a completed one.
   update("README.md", readme, Buffer.from(renderReadme(readme.toString(), bundle)));
+  if (catalog.name) {
+    const claudeFile = regularPath(root, claudeCatalogPath);
+    const claudeBytes = existsSync(claudeFile) ? readFileSync(claudeFile) : undefined;
+    const has = (path: string) =>
+      path.startsWith(`./${prefix}/`)
+        ? files.has(path.slice(prefix.length + 3))
+        : existsSync(join(root, path));
+    const current = claudeBytes ? JSON.parse(claudeBytes.toString()) : {};
+    update(claudeCatalogPath, claudeBytes, jsonBytes(claudeCatalog(current, catalog, has)));
+  }
   update(catalogPath, catalogBytes, jsonBytes(catalog));
   return { version, updates, paths, changes };
 }
@@ -217,6 +274,8 @@ function commitAndPush(
   push: boolean,
   temporary: boolean,
 ) {
+  // Git refuses a path it has never seen, and a marketplace may have no Claude catalog.
+  paths = paths.filter((path) => existsSync(join(root, path)));
   const dirty = git(root, "status", "--porcelain", "-uall", "--", ...paths);
   if (dirty) {
     git(root, "add", "-A", "--", ...paths);
@@ -265,7 +324,10 @@ function assertSafeExplicitPush(root: string, branch: string, pluginPrefix: stri
   if (!aheadRaw) return;
 
   const isAllowedPath = (file: string) =>
-    file === catalogPath || file === "README.md" || file.startsWith(pluginPrefix + "/");
+    file === catalogPath ||
+    file === claudeCatalogPath ||
+    file === "README.md" ||
+    file.startsWith(pluginPrefix + "/");
   const cumulative = git(
     root,
     "-c",
