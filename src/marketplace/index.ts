@@ -124,6 +124,7 @@ function renderReadme(current: string, bundle: Bundle) {
   return lines.join("\n");
 }
 
+type ReadFile = (path: string) => Buffer | undefined;
 interface CatalogEntry {
   name: string;
   description?: string;
@@ -134,13 +135,14 @@ interface CatalogEntry {
 
 /**
  * Claude Code reads its own catalog and looks for a plugin's servers in .mcp.json, so each entry
- * points it at the portable mcp.json. Entries that only this catalog has are kept while their
- * plugin exists.
+ * points it at the portable mcp.json, or repeats its servers with the scopes to ask for. Entries
+ * that only this catalog has are kept while their plugin exists.
  */
 function claudeCatalog(
+  root: string,
   current: Record<string, unknown>,
   catalog: { name?: string; interface?: { displayName?: string }; plugins: CatalogEntry[] },
-  has: (path: string) => boolean,
+  read: ReadFile,
 ) {
   const label = catalog.interface?.displayName ?? catalog.name;
   const plugins = catalog.plugins.flatMap(({ name, description, version, category, source }) => {
@@ -148,7 +150,7 @@ function claudeCatalog(
       typeof source === "string" ? source : source.source === "local" ? source.path : undefined;
     if (!path?.startsWith("./")) return [];
 
-    const portable = has(path + "/mcp.json") && !has(path + "/.claude-plugin/plugin.json");
+    const portable = read(path + "/mcp.json") && !read(path + "/.claude-plugin/plugin.json");
     return [
       {
         name,
@@ -156,13 +158,14 @@ function claudeCatalog(
         version,
         category: category?.toLowerCase(),
         source: path,
-        ...(portable && { mcpServers: "./mcp.json" }),
+        ...(portable && { mcpServers: claudeServers(path, read) }),
       },
     ];
   });
   const shared = new Set(plugins.map(({ name }) => name));
   const own = ((current.plugins ?? []) as CatalogEntry[]).filter(
-    ({ name, source }) => !shared.has(name) && (typeof source !== "string" || has(source)),
+    ({ name, source }) =>
+      !shared.has(name) && (typeof source !== "string" || existsSync(join(root, source))),
   );
   return {
     name: catalog.name,
@@ -171,6 +174,29 @@ function claudeCatalog(
     ...current,
     plugins: [...plugins, ...own],
   };
+}
+
+interface Server {
+  oauth?: { scopes: string };
+  extensions?: Record<string, { auth?: { defaultScopes?: string[] } }>;
+}
+
+/** Without `oauth`, Claude Code asks only for the scope that a server's first refusal names. */
+function claudeServers(path: string, read: ReadFile) {
+  const manifest = JSON.parse(read(path + "/plugin.json")?.toString() ?? "{}");
+  const lifted = manifest.extensions?.overseer?.mcpAuth;
+  const { mcpServers } = JSON.parse(read(path + "/mcp.json")!.toString());
+  let pinned = false;
+  for (const [key, server] of Object.entries<Server>(mcpServers)) {
+    // Plugins published before scopes moved to plugin.json still declare them here.
+    const auth = lifted?.[key] ?? server.extensions?.["com.openai"]?.auth;
+    delete server.extensions;
+    if (!auth?.defaultScopes?.length) continue;
+
+    server.oauth = { scopes: auth.defaultScopes.join(" ") };
+    pinned = true;
+  }
+  return pinned ? mcpServers : "./mcp.json";
 }
 
 function plan(root: string, bundle: Bundle, opts: PublishOptions) {
@@ -206,12 +232,14 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
     paths.push(claudeCatalogPath);
     const claudeFile = regularPath(root, claudeCatalogPath);
     const claudeBytes = existsSync(claudeFile) ? readFileSync(claudeFile) : undefined;
-    const has = (path: string) =>
-      path.startsWith(`./${prefix}/`)
-        ? files.has(path.slice(prefix.length + 3))
-        : existsSync(join(root, path));
+    const read = (path: string) => {
+      if (path.startsWith(`./${prefix}/`)) return files.get(path.slice(prefix.length + 3));
+
+      const file = join(root, path);
+      return existsSync(file) ? readFileSync(file) : undefined;
+    };
     const current = claudeBytes ? JSON.parse(claudeBytes.toString()) : {};
-    update(claudeCatalogPath, claudeBytes, jsonBytes(claudeCatalog(current, catalog, has)));
+    update(claudeCatalogPath, claudeBytes, jsonBytes(claudeCatalog(root, current, catalog, read)));
   }
   if (existing && previous !== undefined) {
     validateVersion(previous, true);
