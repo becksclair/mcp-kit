@@ -209,10 +209,11 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
   const { marketplaceDir, options } = fixture();
   const claude = ".claude-plugin/marketplace.json";
   const read = () => JSON.parse(readFileSync(join(marketplaceDir, claude), "utf8"));
+  const remote = { name: "remote", source: { source: "git-subdir", url: "x", path: "./sub" } };
   put(marketplaceDir, catalog, {
     name: "Market",
     interface: { displayName: "My Market" },
-    plugins: [local("native"), local("skills-only"), { name: "remote", source: { url: "x" } }],
+    plugins: [local("native"), local("skills-only"), remote],
   });
   put(marketplaceDir, "plugins/native/.claude-plugin/plugin.json", { name: "native" });
   put(marketplaceDir, "plugins/native/mcp.json", config);
@@ -220,9 +221,11 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
     owner: { name: "Kept" },
     plugins: [
       { name: "own", source: "./own" },
-      { name: "remote", source: "./remote" },
+      { name: "remote", source: { source: "github", repo: "x/remote" } },
+      { name: "removed", source: "./plugins/removed" },
     ],
   });
+  put(marketplaceDir, "own/mcp.json", config);
   git(marketplaceDir, "add", ".");
   git(marketplaceDir, "commit", "-qm", "catalogs");
 
@@ -246,7 +249,7 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
         mcpServers: "./mcp.json",
       },
       { name: "own", source: "./own" },
-      { name: "remote", source: "./remote" },
+      { name: "remote", source: { source: "github", repo: "x/remote" } },
     ],
   });
 
@@ -259,6 +262,14 @@ test("a named marketplace also gets a Claude Code catalog that finds portable se
   expect(repaired).toMatchObject({ version: "1.2.3", changes: ["A " + claude] });
   expect(read().plugins).toEqual(saved.plugins.slice(0, 3));
   expect((await publishMarketplace(options)).changes).toEqual([]);
+
+  // Without a name there is nothing to write, so an edit in progress stays uncommitted.
+  put(marketplaceDir, catalog, { plugins: [] });
+  git(marketplaceDir, "commit", "-qam", "unnamed");
+  put(marketplaceDir, claude, { plugins: [] });
+  await publishMarketplace(options);
+
+  expect(git(marketplaceDir, "status", "--porcelain")).toContain(claude);
 });
 
 test("dry run skips commands and writes, scoped commits recover interrupted writes and pushes", async () => {

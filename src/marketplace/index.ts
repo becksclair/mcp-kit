@@ -129,12 +129,13 @@ interface CatalogEntry {
   description?: string;
   version?: string;
   category?: string;
-  source: string | { path?: string };
+  source: string | { source?: string; path?: string };
 }
 
 /**
  * Claude Code reads its own catalog and looks for a plugin's servers in .mcp.json, so each entry
- * points it at the portable mcp.json. Entries that only this catalog has are kept.
+ * points it at the portable mcp.json. Entries that only this catalog has are kept while their
+ * plugin exists.
  */
 function claudeCatalog(
   current: Record<string, unknown>,
@@ -143,7 +144,8 @@ function claudeCatalog(
 ) {
   const label = catalog.interface?.displayName ?? catalog.name;
   const plugins = catalog.plugins.flatMap(({ name, description, version, category, source }) => {
-    const path = typeof source === "string" ? source : source.path;
+    const path =
+      typeof source === "string" ? source : source.source === "local" ? source.path : undefined;
     if (!path?.startsWith("./")) return [];
 
     const portable = has(path + "/mcp.json") && !has(path + "/.claude-plugin/plugin.json");
@@ -159,7 +161,9 @@ function claudeCatalog(
     ];
   });
   const shared = new Set(plugins.map(({ name }) => name));
-  const own = ((current.plugins ?? []) as CatalogEntry[]).filter(({ name }) => !shared.has(name));
+  const own = ((current.plugins ?? []) as CatalogEntry[]).filter(
+    ({ name, source }) => !shared.has(name) && (typeof source !== "string" || has(source)),
+  );
   return {
     name: catalog.name,
     owner: { name: label },
@@ -186,7 +190,7 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
   const previous = existing?.version ?? diskVersion;
   let version = bundle.version;
   const updates = new Map<string, Buffer | null>();
-  const paths = [prefix, catalogPath, claudeCatalogPath, "README.md"];
+  const paths = [prefix, catalogPath, "README.md"];
   const readme = readFileSync(regularPath(root, "README.md"));
   const nextCategory = opts.category ?? bundle.category ?? existing?.category ?? "Productivity";
   const changes: string[] = [];
@@ -199,6 +203,7 @@ function plan(root: string, bundle: Bundle, opts: PublishOptions) {
   function updateClaude() {
     if (!catalog.name) return;
 
+    paths.push(claudeCatalogPath);
     const claudeFile = regularPath(root, claudeCatalogPath);
     const claudeBytes = existsSync(claudeFile) ? readFileSync(claudeFile) : undefined;
     const has = (path: string) =>
@@ -278,8 +283,6 @@ function commitAndPush(
   push: boolean,
   temporary: boolean,
 ) {
-  // Git refuses a path it has never seen, and a marketplace may have no Claude catalog.
-  paths = paths.filter((path) => existsSync(join(root, path)));
   const dirty = git(root, "status", "--porcelain", "-uall", "--", ...paths);
   if (dirty) {
     git(root, "add", "-A", "--", ...paths);
