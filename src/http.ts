@@ -16,7 +16,12 @@ import {
   resourceUrlFromServerUrl,
   verifyBearerToken,
 } from "@modelcontextprotocol/server";
-import type { AuthInfo, McpServer, OAuthTokenVerifier } from "@modelcontextprotocol/server";
+import type {
+  AuthInfo,
+  McpServer,
+  OAuthTokenVerifier,
+  ServerCapabilities,
+} from "@modelcontextprotocol/server";
 import express from "express";
 import type {
   ErrorRequestHandler,
@@ -209,6 +214,36 @@ function matchesExcludedPath(pathname: string, excludePaths: readonly string[]):
 
     return pathname.startsWith(`${prefix}/`);
   });
+}
+
+const CACHEABLE_METHODS = new Set([
+  "tools/list",
+  "prompts/list",
+  "resources/list",
+  "resources/templates/list",
+  "resources/read",
+]);
+
+/**
+ * Lets the 2025 transport serve one `2026-07-28` request: it rejects that version header and omits
+ * the result fields the revision requires.
+ */
+function serveStatelessRevision(req: Request, transport: NodeStreamableHTTPServerTransport): void {
+  req.headers["mcp-protocol-version"] = "2025-11-25";
+  req.headers.accept = "application/json, text/event-stream";
+
+  const cacheable = CACHEABLE_METHODS.has(req.body?.method);
+  const send = transport.send.bind(transport);
+  transport.send = (message, options) => {
+    if (!("result" in message)) return send(message, options);
+
+    const result = {
+      resultType: "complete",
+      ...(cacheable && { ttlMs: 0, cacheScope: "private" }),
+      ...message.result,
+    };
+    return send({ ...message, result }, options);
+  };
 }
 
 /**
@@ -550,6 +585,13 @@ export function createMcpHttpApp(options: CreateMcpHttpAppOptions): McpHttpRunti
         sessionIdGenerator: undefined,
         enableJsonResponse: options.enableJsonResponse ?? true,
       });
+
+      const events = res.locals.mcpEvents as { stateless: boolean } | undefined;
+      if (events && "server" in server) {
+        // The SDK types omit the top-level `events` capability that hosts look for.
+        (server as McpServer).server.registerCapabilities({ events: {} } as ServerCapabilities);
+      }
+      if (events?.stateless) serveStatelessRevision(req, transport);
 
       let closed = false;
       const cleanupConnection = async () => {
