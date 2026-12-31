@@ -13,7 +13,7 @@ Every module is opt-in—import only what your server needs, with zero native SQ
 | `@heliasar/mcp-kit/auth`           | Embedded single-owner OAuth 2.1 (`OAuthGrantsStore` on `node:sqlite`, SHA-256 secret hashing, RFC 9700 replay revocation, RFC 8414/9728/7591/9207), external-issuer JWT verification (`jose`), static API keys, and strict `InvalidToken`-only verifier composition                                                                                                                                                    |
 | `@heliasar/mcp-kit/headless-auth`  | Hardened loopback OAuth 2.1 + DCR + PKCE S256 minting and atomic `0o600` OAuth bundle writer                                                                                                                                                                                                                                                                                                                           |
 | `@heliasar/mcp-kit/widget`         | Stale entry-asset remapping (`currentEntryAssetFor`), dual `ui` / `openai/widget*` CSP metadata, and cross-origin static asset serving                                                                                                                                                                                                                                                                                 |
-| `@heliasar/mcp-kit/events`         | `2026-07-28` MCP Events JSON-RPC handler (`server/discover`, `events/list`, `events/subscribe`, `events/unsubscribe`) and HMAC-SHA256 webhook verification echo                                                                                                                                                                                                                                                        |
+| `@heliasar/mcp-kit/events`         | MCP Events handler for hosts that discover on `2026-07-28` or negotiate with `initialize`, Standard Webhooks signing (`signWebhook`) and callback verification (`sendVerificationEcho`). See [section 9](#9-wake-agents-with-mcp-events).                                                                                                                                                                              |
 | `@heliasar/mcp-kit/oxlint-spacing` | Shared Oxlint JS plugin for semantic spacing (`spacing/guard-gap`, `spacing/assertion-gap`, `spacing/jsx-region-spacing`)                                                                                                                                                                                                                                                                                              |
 | `@heliasar/mcp-kit/dev-host`       | Development only, Bun only: loopback MCP host (`startDevHost`) and connector dev runner (`runDev`, `startDevRunner`) that sign per-call JWTs from an ephemeral Ed25519 JWKS, preview `ui://` widgets in MCP Apps and `window.openai` dialects, watch widgets, and tear down child processes cleanly. Shipped as source; not re-exported from the root. See [section 5](#5-preview-widgets-with-the-loopback-dev-host). |
 | `@heliasar/mcp-kit/dev-jwks`       | Development/test only (Node and Bun, plain ESM, no build step): ephemeral Ed25519 signing key (`createSigningKey`) and loopback `/keys` JWKS server (`startJwksServer`) for connector integration tests. Not re-exported from the root.                                                                                                                                                                                |
@@ -453,3 +453,40 @@ smoke-connector --base-url https://example.org --read-tool find_items \
 ```
 
 Paths are comma-separated. Public checks verify the Bearer challenge, protected-resource metadata, 404 for private paths (default `/healthz`), supplied PNGs and optionally authorization-server discovery. A token enables initialization and tool listing. Only specify a trusted read tool: the runner requires explicit `readOnlyHint: true` and `destructiveHint: false`. Widget checks verify CSP and same-origin asset responses. Prefer the environment variable over `--bearer-token` to avoid exposing secrets in process listings.
+
+### 9. Wake agents with MCP Events
+
+`createMcpEventsHandler` answers event discovery and subscription requests on the same authenticated endpoint as your tools. Pass it to `createMcpHttpApp` and the app also advertises `events` in its `initialize` result and serves tools on `2026-07-28`. That covers ChatGPT, which discovers on `2026-07-28`, and Overseer, which initializes on `2025-11-25`.
+
+```ts
+const interceptRpc = createMcpEventsHandler({
+  serverInfo: { name: "example", version: "1.0.0" },
+  listEvents: () => [inboxEvent],
+  subscribe: async (req, { name, arguments: args, delivery, ttlMs }) => {
+    const id = subscriptionId(req.auth, name, args, delivery.url);
+    await sendVerificationEcho(delivery.url, id, delivery.secret);
+    const expiresAt = store.upsert({ id, name, args, delivery, ttlMs });
+    return { id, refreshBefore: new Date(expiresAt).toISOString() };
+  },
+  unsubscribe: (req, { name, arguments: args, delivery }) =>
+    store.remove(subscriptionId(req.auth, name, args, delivery.url)),
+});
+```
+
+Your connector owns storage and delivery. Keep the subscription `id` stable across refreshes, replace the stored secret when a refresh changes it, and stop delivering at `refreshBefore`.
+
+```ts
+const body = JSON.stringify({
+  eventId,
+  name,
+  timestamp: occurredAt.toISOString(),
+  data,
+  cursor: null,
+});
+
+// For each attempt:
+const headers = signWebhook({ webhookId: eventId, subscriptionId: id, secret, body });
+const response = await fetch(url, { method: "POST", headers, body, redirect: "manual" });
+```
+
+Reuse `eventId` and `body` across retries and sign each attempt again, because receivers deduplicate by ID and reject old timestamps. Retry network errors, `429` and `5xx`. Stop on `410` (revoked) and `413` (too large). `data` must match the event's `payloadSchema`. Overseer accepts bodies up to 64 KiB, so send a pointer and let the agent read the full record with a tool.
