@@ -176,7 +176,8 @@ export async function sendVerificationEcho(
  * `events/list`, `events/subscribe` and `events/unsubscribe` on every protocol version. Hosts either
  * discover on `2026-07-28` (ChatGPT) or negotiate an earlier version with `initialize` (Overseer).
  * Other methods fall through, marked in `res.locals.mcpEvents` so the app advertises `events` in the
- * `initialize` result and serves tools and resources on `2026-07-28`.
+ * `initialize` result and serves tools and resources on `2026-07-28`. Advertising needs
+ * `createServer` to return an SDK `McpServer`.
  */
 export function createMcpEventsHandler(
   options: McpEventsHandlerOptions,

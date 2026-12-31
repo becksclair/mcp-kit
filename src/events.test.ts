@@ -235,7 +235,9 @@ describe("MCP Events contract", () => {
           const body = JSON.stringify({
             eventId: "evt_1",
             name: EVENT,
+            timestamp: new Date().toISOString(),
             data: { text: "héllo 🚀" },
+            cursor: null,
           });
           const headers = signWebhook({
             webhookId: "evt_1",
